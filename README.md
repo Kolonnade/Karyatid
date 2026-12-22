@@ -6,7 +6,7 @@ The carved figures of [Kolonnade](https://github.com/Kolonnade). A caryatid is a
 
 Like [Portiko](https://github.com/Kolonnade/Portiko) and [Poikile](https://github.com/Kolonnade/Poikile), the name carries a **K**, and the K stands for **key**. A coding agent runs shell commands on a machine full of keys: SSH keys, cloud credentials, `.env` files, your own service's secrets. Most of this library is about keeping those out of its reach, and handing it only the one key it needs to talk to your app.
 
-> **Status: extracted from [Agora](https://github.com/Kolonnade/Agora); not tagged yet** (issue [0001](issues/0001.md)).
+> **Status: early.** Extracted from [Agora](https://github.com/Kolonnade/Agora) (issue [0001](issues/0001.md)). Releases are tagged from v0.1.0; while the version is 0.x, a minor release may change the API.
 
 ## What it does
 
@@ -102,7 +102,7 @@ Pass your own service's secrets in `Drop`, and the folder that holds them in `Ho
 
 To give the agent your own tools, serve MCP over streamable HTTP and set `MCPURL`, `MCPSecret` and `MCPName` in the `Spec`.
 
-Import path: `github.com/Kolonnade/Karyatid`.
+Install: `go get github.com/Kolonnade/Karyatid@v0.1.0`. Import path: `github.com/Kolonnade/Karyatid`.
 
 Import these; don't copy them. If you need something that isn't exported, open an issue asking for a public API.
 
