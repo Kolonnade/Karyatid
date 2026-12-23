@@ -289,7 +289,7 @@ func buildOpenCode2(bin string, j *Job) (*Invocation, error) {
 	if j.SessionID != "" {
 		a = append(a, "-s", j.SessionID)
 	}
-	inv.Args = append(a, j.Prompt)
+	inv.Args = append(a, promptArg(j.Prompt))
 
 	b, _ := json.Marshal(cfg)
 	inv.Env = append(inv.Env, "OPENCODE_CONFIG_CONTENT="+string(b),

@@ -627,9 +627,9 @@ func buildCodex(bin string, j *Job) (*Invocation, error) {
 		a = append(a, "-s", "workspace-write")
 	}
 	if j.SessionID != "" {
-		a = append(a, j.SessionID, j.Prompt)
+		a = append(a, j.SessionID, promptArg(j.Prompt))
 	} else {
-		a = append(a, j.Prompt)
+		a = append(a, promptArg(j.Prompt))
 	}
 	inv.Args = a
 	return inv, nil
@@ -726,7 +726,7 @@ func buildOpenCode(bin string, j *Job) (*Invocation, error) {
 	if j.SessionID != "" {
 		a = append(a, "-s", j.SessionID)
 	}
-	a = append(a, j.Prompt)
+	a = append(a, promptArg(j.Prompt))
 	b, _ := json.Marshal(cfg)
 	inv.Env = append(inv.Env, "OPENCODE_CONFIG_CONTENT="+string(b))
 	if !j.OpenCodePlugins {
@@ -878,4 +878,14 @@ func openCodeServerEnv(password, config string, plugins bool) []string {
 		env = append(env, "OPENCODE_PURE=1")
 	}
 	return env
+}
+
+// promptArg is a prompt as a positional argument. The text can be anybody's,
+// so one that starts with a dash gets a line break first: the CLI must not
+// read it as an option.
+func promptArg(p string) string {
+	if strings.HasPrefix(p, "-") {
+		return "\n" + p
+	}
+	return p
 }
