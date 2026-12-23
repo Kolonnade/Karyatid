@@ -265,6 +265,9 @@ func buildOpenCode2(bin string, j *Job) (*Invocation, error) {
 	}
 	if m := strings.TrimSpace(j.Model); m != "" {
 		if e := strings.TrimSpace(j.Effort); e != "" {
+			if p, id := splitModel(m); p != "" {
+				setOpenCodeEffort(cfg, p, id, e)
+			}
 			m += "#" + e
 		}
 		a = append(a, "-m", m)
@@ -390,22 +393,54 @@ func openCodeAgentsFiles(j *Job, cfgHome string) []string {
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
+// subMap is m[k], made if it isn't a map.
+func subMap(m map[string]any, k string) map[string]any {
+	v, ok := m[k].(map[string]any)
+	if !ok {
+		v = map[string]any{}
+		m[k] = v
+	}
+	return v
+}
+
+// openCodeProvider is a provider's settings in cfg, in the form (1.x's or
+// 2.x's) cfg already uses for it.
+func openCodeProvider(cfg map[string]any, provider string) (p map[string]any, v1 bool) {
+	if old, ok := cfg["provider"].(map[string]any); ok && old[provider] != nil {
+		return subMap(old, provider), true
+	}
+	return subMap(subMap(cfg, "providers"), provider), false
+}
+
+// setOpenCodeEffort declares an effort level for a model. OpenCode 2 refuses
+// one the model doesn't have, such as medium on a model with low and high,
+// where 1.x ran the model's default: a declared one without settings does
+// that too. One the model has keeps its settings: OpenCode merges the two.
+func setOpenCodeEffort(cfg map[string]any, provider, model, effort string) {
+	p, v1 := openCodeProvider(cfg, provider)
+	m := subMap(subMap(p, "models"), model)
+	if v1 {
+		subMap(subMap(m, "variants"), effort)
+		return
+	}
+	vs, _ := m["variants"].([]any)
+	for _, v := range vs {
+		if v, ok := v.(map[string]any); ok && v["id"] == effort {
+			return
+		}
+	}
+	m["variants"] = append(slices.Clone(vs), map[string]any{"id": effort})
+}
+
 // setOpenCodeKey gives a provider its API key, in the form (1.x or 2.x) the
 // config already uses for it. A key the owner's config sets stays.
 func setOpenCodeKey(cfg map[string]any, provider, key string) bool {
-	section, opts := "providers", "settings"
-	if old, ok := cfg["provider"].(map[string]any); ok && old[provider] != nil {
-		section, opts = "provider", "options"
+	p, v1 := openCodeProvider(cfg, provider)
+	opts := "settings"
+	if v1 {
+		opts = "options"
 	}
-	sub := func(m map[string]any, k string) map[string]any {
-		v, ok := m[k].(map[string]any)
-		if !ok {
-			v = map[string]any{}
-			m[k] = v
-		}
-		return v
-	}
-	o := sub(sub(sub(cfg, section), provider), opts)
+	o := subMap(p, opts)
 	if o["apiKey"] != nil {
 		return false
 	}

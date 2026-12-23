@@ -462,3 +462,23 @@ func TestOpenCode2FailedCompactionAndResume(t *testing.T) {
 		t.Errorf("failed compaction: %v", err)
 	}
 }
+
+func TestSetOpenCodeEffort(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{}`, `{"providers":{"p":{"models":{"m":{"variants":[{"id":"medium"}]}}}}}`},
+		{`{"providers":{"p":{"models":{"m":{"variants":[{"id":"low"},{"id":"medium","settings":{"a":1}}]}}}}}`,
+			`{"providers":{"p":{"models":{"m":{"variants":[{"id":"low"},{"id":"medium","settings":{"a":1}}]}}}}}`},
+		{`{"providers":{"p":{"models":{"m":{"variants":[{"id":"low"}]}}}}}`, `{"providers":{"p":{"models":{"m":{"variants":[{"id":"low"},{"id":"medium"}]}}}}}`},
+		{`{"provider":{"p":{"models":{"m":{"variants":{"low":{}}}}}}}`, `{"provider":{"p":{"models":{"m":{"variants":{"low":{},"medium":{}}}}}}}`},
+		{`{"provider":{"p":{"models":{"m":{"variants":{"medium":{"a":1}}}}}}}`, `{"provider":{"p":{"models":{"m":{"variants":{"medium":{"a":1}}}}}}}`},
+	} {
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(c.in), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		setOpenCodeEffort(cfg, "p", "m", "medium")
+		if b, _ := json.Marshal(cfg); string(b) != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.in, b, c.want)
+		}
+	}
+}
