@@ -68,6 +68,14 @@ func openCodeMajor(v string) (int, error) {
 	return 0, fmt.Errorf("OpenCode %s isn't supported (%s are)", v, openCodeVers)
 }
 
+// OpenCodeVersion is the version of the OpenCode at bin, such as "2.6.7",
+// asked for again when the file changes. OpenCode 2 doesn't have the sessions
+// of 1.x, and a one-shot run that resumes one starts an empty session with
+// that id and says nothing: an app that saves session ids has to keep the
+// version with them, and start a new session when the major version changed.
+// env is the CLI's environment (nil for this process's).
+func OpenCodeVersion(bin string, env []string) (string, error) { return openCodeVersion(bin, env) }
+
 var openCodeVersions sync.Map // executable, time and size → version
 
 // openCodeVersion asks bin for its version, once per executable file.

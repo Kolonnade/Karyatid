@@ -28,6 +28,23 @@ func TestCheckOpenCodeVersion(t *testing.T) {
 	}
 }
 
+// An app compares versions to see that OpenCode was upgraded: the answer
+// follows the executable.
+func TestOpenCodeVersionFollowsTheFile(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "opencode")
+	for _, c := range [][2]string{{"echo 1.19.5", "1.19.5"}, {"echo opencode v2.6.7", "2.6.7"}} {
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c[0]+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := OpenCodeVersion(bin, nil); err != nil || v != c[1] {
+			t.Errorf("%s: %q %v", c[0], v, err)
+		}
+	}
+	if _, err := OpenCodeVersion(filepath.Join(t.TempDir(), "none"), nil); err == nil {
+		t.Error("no error for a missing executable")
+	}
+}
+
 func job2(t *testing.T, access, model, effort, session string) *Job {
 	j := job(t, OpenCode, access, model, effort, session)
 	j.OpenCodeVersion, j.Home = "2.6.7", t.TempDir()
