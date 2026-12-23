@@ -46,6 +46,9 @@ type Command struct {
 	// command, instead of the folders the owner's own sessions use
 	// (CLIState), which are then closed.
 	CLIState *StatePaths
+	// Ports are run ports (ListenRun) this command may reach or serve on,
+	// on top of Sandbox.Ports.
+	Ports []int
 }
 
 // StatePaths are folders and files a CLI may read and write (RW) or only
@@ -122,6 +125,9 @@ type Sandbox struct {
 	Hosts       []string
 	Narrow      func() bool `json:"-"`
 	NarrowHosts []string
+	// Ports are the run ports (ListenRun) of the services made for this
+	// process, such as its MCP server; the proxy's is added by Confine.
+	Ports []int
 	// Environ is the calling process's own, unscrubbed environment, for the
 	// cross-session socket paths to close (SessionSocketPaths).
 	Environ []string
@@ -137,10 +143,12 @@ func (s *Sandbox) Jail() *Jail {
 	if s.Prebuilt != nil {
 		j := *s.Prebuilt
 		j.ProxyPort = 0
+		j.Ports = append(slices.Clone(j.Ports), s.Ports...)
 		return &j
 	}
 	j := newJail(s.Runtime, s.Home, s.CodexHome, s.Work, s.Scratch, s.State, s.Deny, s.Allow, s.Protect, s.Environ)
 	j.DenyHome = s.DenyHome
+	j.Ports = slices.Clone(s.Ports)
 	if s.Runtime == cli.OpenCode {
 		// The password of the owner's OpenCode 2 service, which would run
 		// anything it is asked to outside the sandbox.
@@ -178,6 +186,7 @@ func (s *Sandbox) Confine(cmd *Command) (*Command, func(), error) {
 		j.RW = append(slices.DeleteFunc(slices.Clone(j.RW), own), st.RW...)
 		j.RO = append(slices.DeleteFunc(slices.Clone(j.RO), own), st.RO...)
 	}
+	j.Ports = append(j.Ports, cmd.Ports...)
 	in := *cmd
 	in.Env = slices.Clone(cmd.Env)
 	cleanup := func() {}

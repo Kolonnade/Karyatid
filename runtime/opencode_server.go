@@ -118,7 +118,7 @@ func startOCServer(ctx context.Context, spec *Spec, bin string) (*ocServer, erro
 			return nil, err
 		}
 		args := []string{"serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port)}
-		p, err := startCommand(spec, &confine.Command{Bin: bin, Args: args, Env: env, Dir: spec.Dir(), CLIState: inv.CLIState}, true)
+		p, err := startCommand(spec, &confine.Command{Bin: bin, Args: args, Env: env, Dir: spec.Dir(), CLIState: inv.CLIState, Ports: []int{port}}, true)
 		if err != nil {
 			os.Remove(pwFile)
 			return nil, err

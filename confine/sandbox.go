@@ -89,6 +89,10 @@ type Jail struct {
 	// reaches the internet only through the caller's proxy on this port. Only
 	// Seatbelt enforces it.
 	ProxyPort int
+	// Ports are the run ports (ListenRun) the CLI may reach besides
+	// ProxyPort; the other run ports, which serve other runs, are refused.
+	// Seatbelt only.
+	Ports []int
 	// SessionSockets are more places interactive agent sessions keep their
 	// cross-session messaging sockets (from SessionSocketPaths), on top of
 	// the fixed ones every jail closes (SessionSocketDirs).
@@ -271,6 +275,23 @@ func (j *Jail) Seatbelt() string {
 			w(fmt.Sprintf(`(allow network-outbound (remote unix-socket (subpath "%s")))`, sbQuote(p)))
 		}
 	}
+	// Once "localhost:*" is allowed, a rule for one port only works for some
+	// ports, whichever way it is written: runPorts knows them. Written for
+	// any address it covers IPv6 too, and nothing but this machine is
+	// reachable then anyway. Without the proxy every port can be refused, and
+	// only this machine's are.
+	where := "localhost"
+	if j.ProxyPort > 0 {
+		where = "*"
+	}
+	for _, p := range j.deniedPorts() {
+		w(fmt.Sprintf(`(deny network-outbound (remote ip "%s:%d"))`, where, p))
+	}
+	// What macOS starts on request runs outside this sandbox: an app the run
+	// made and opened, or one told by an Apple event to run something.
+	w("(deny lsopen)")
+	w("(deny appleevent-send)")
+	w("(deny job-creation)")
 	// Last, so no allow above reopens them: interactive Claude Code
 	// sessions' cross-session messaging sockets. A run must not be able to
 	// put prompts into its person's own sessions.

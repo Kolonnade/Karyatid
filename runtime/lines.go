@@ -8,8 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"sync"
+
+	"github.com/Kolonnade/Karyatid/confine"
 )
 
 // MaxLine is the longest JSON line ReadLines takes (a tool result with a
@@ -59,17 +60,17 @@ func (lw *LineWriter) Write(v any) error {
 	return err
 }
 
-// FreePort is a free TCP port on 127.0.0.1, for servers that need one
+// FreePort is a free run port (confine.ListenRun) on 127.0.0.1, for servers that need one
 // passed: opencode serve's --port 0 listens on 4096, not any free port.
 // Another process can take it before the server binds it; retry
 // the start on a "listen" error.
 func FreePort() (int, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := confine.ListenRun()
 	if err != nil {
 		return 0, err
 	}
 	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port, nil
+	return confine.Port(ln), nil
 }
 
 // Secret is n random bytes as hex: a server password, a per-process MCP

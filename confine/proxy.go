@@ -22,6 +22,9 @@ import (
 // resolves to, at the port, or inside TLS, and it always allows this machine
 // (localhost, 127.0.0.1, ::1): a confined process reaches that without the
 // proxy too. So allow only names whose DNS you trust.
+//
+// It asks for no password: it listens on a run port, which the sandbox of
+// every other run refuses.
 type Proxy struct {
 	// Allow are host names; "*.example.com" matches subdomains, "*" any
 	// host.
@@ -41,9 +44,9 @@ type Proxy struct {
 	wg      sync.WaitGroup
 }
 
-// Start listens on a free local port.
+// Start listens on a free run port.
 func (p *Proxy) Start() error {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := ListenRun()
 	if err != nil {
 		return err
 	}
