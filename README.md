@@ -27,7 +27,7 @@ It doesn't install the CLIs or sign them in: it runs the ones on the machine, wi
 
 Know the limits of the confinement before you rely on it:
 
-- **Linux has no host filtering.** There, bubblewrap applies the file policy only. It also masks only denied files that exist when the agent starts, within scan limits. Its arguments are unit-tested, but it has not been run as part of this library's tests.
+- **Linux has no host filtering.** There, bubblewrap applies the file policy only. It also masks only denied files that exist when the agent starts, within scan limits. The OpenCode tests have run in it on Debian 13; Claude Code and Codex have not.
 - **Windows has no outer sandbox.** `confine.OuterSandbox` returns an error. The code compiles there but has not been run.
 - **The proxy decides by host name,** not by the address it resolves to or the port, and always allows localhost. Narrowing the list applies to new connections only.
 - **Seatbelt can't be nested.** Under the outer sandbox the CLI's own is turned off (`Spec.Outer`). Set `Outer` only together with `Confine`; alone, it leaves the CLI unconfined.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -119,6 +120,9 @@ type Job struct {
 	Home            string
 	Env             []string
 	OpenCodePlugins bool
+	// OpenCodeVersion is the installed OpenCode's version, such as
+	// "2.6.7". Without it Build runs the executable with --version.
+	OpenCodeVersion string
 }
 
 // MinCompact is the smallest context Claude Code compacts at
@@ -635,6 +639,20 @@ func buildOpenCode(bin string, j *Job) (*Invocation, error) {
 	if j.access() == AccessWorkspace && !j.Outer && !j.UnsandboxedShell {
 		return nil, errors.New("opencode: it has no sandbox of its own, so workspace access needs the outer sandbox (Outer) or UnsandboxedShell; use chat access for no shell")
 	}
+	version := j.OpenCodeVersion
+	if version == "" {
+		var err error
+		if version, err = openCodeVersion(bin, j.Env); err != nil {
+			return nil, err
+		}
+	}
+	major, err := openCodeMajor(version)
+	if err != nil {
+		return nil, err
+	}
+	if major == 2 {
+		return buildOpenCode2(bin, j)
+	}
 	inv := &Invocation{Command: confine.Command{Bin: bin, Dir: j.start()}}
 	servers := map[string]any{}
 	own := ""
@@ -778,6 +796,12 @@ func openCodeUserMCPServers(j *Job, own string) []string {
 		}
 		if json.Unmarshal(jsoncToJSON(b), &c) != nil {
 			continue
+		}
+		var v2 map[string]json.RawMessage // OpenCode 2: mcp.servers
+		if json.Unmarshal(c.MCP["servers"], &v2) == nil && v2["type"] == nil {
+			delete(c.MCP, "servers")
+			delete(c.MCP, "timeout")
+			maps.Copy(c.MCP, v2)
 		}
 		for name := range c.MCP {
 			if name != own && !slices.Contains(out, name) {

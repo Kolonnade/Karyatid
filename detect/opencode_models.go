@@ -132,9 +132,16 @@ type OpenCodeCache struct {
 // `opencode models`, and for OpenRouter only the active, tool-calling ones
 // from `opencode models openrouter --verbose`, with their details. When a
 // listing fails it reports the last good list from CacheDir,
-// marked stale.
+// marked stale. OpenCode 2 has no --verbose: the details come from its
+// catalog file. Its `models` gets --standalone, or it would start the
+// background service.
 func (d *Detector) detectOpenCode(ctx context.Context, bin string, info *RuntimeInfo) {
-	plainOut, err := d.output(ctx, 60*time.Second, bin, "models")
+	args := []string{"models"}
+	v2 := !strings.HasPrefix(info.Version, "1.")
+	if v2 {
+		args = append(args, "--standalone")
+	}
+	plainOut, err := d.output(ctx, 60*time.Second, bin, args...)
 	if err != nil {
 		d.openCodeFallback(info, "opencode models: "+err.Error())
 		return
@@ -150,7 +157,16 @@ func (d *Detector) detectOpenCode(ctx context.Context, bin string, info *Runtime
 		models = append(models, m)
 	}
 	var detail []ModelInfo
-	if hasOpenRouter {
+	switch {
+	case hasOpenRouter && v2:
+		detail = d.openCodeCatalog("openrouter", all)
+		if len(detail) == 0 {
+			models = all // no catalog: the list without details
+		}
+		for _, m := range detail {
+			models = append(models, m.ID)
+		}
+	case hasOpenRouter:
 		out, err := d.output(ctx, 60*time.Second, bin, "models", "openrouter", "--verbose")
 		if err == nil {
 			detail = ParseOpenCodeVerbose(out)
@@ -169,6 +185,57 @@ func (d *Detector) detectOpenCode(ctx context.Context, bin string, info *Runtime
 	}
 	info.Models, info.ModelInfo = models, detail
 	d.saveOpenCodeCache(OpenCodeCache{SavedAt: time.Now().UTC(), Models: models, ModelInfo: detail})
+}
+
+// openCodeCatalog describes the provider's models among listed, from the
+// catalog (models.dev's) OpenCode keeps in its cache folder: those that
+// agents can use, as ParseOpenCodeVerbose.
+func (d *Detector) openCodeCatalog(provider string, listed []string) []ModelInfo {
+	dir := ""
+	for _, kv := range d.Env {
+		if v, ok := strings.CutPrefix(kv, "XDG_CACHE_HOME="); ok {
+			dir = v
+		}
+	}
+	if d.Env == nil {
+		dir = os.Getenv("XDG_CACHE_HOME")
+	}
+	if dir == "" {
+		dir = filepath.Join(d.home(), ".cache")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "opencode", "models.json"))
+	if err != nil {
+		d.logf("opencode models: the catalog: %v", err)
+		return nil
+	}
+	var cat map[string]struct {
+		Models map[string]struct {
+			verboseModel
+			Reasoning bool `json:"reasoning"`
+			ToolCall  bool `json:"tool_call"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(b, &cat); err != nil {
+		d.logf("opencode models: the catalog: %v", err)
+		return nil
+	}
+	var out []ModelInfo
+	for _, id := range listed {
+		name, ok := strings.CutPrefix(id, provider+"/")
+		m, known := cat[provider].Models[name]
+		if !ok || !known || !m.ToolCall || (m.Status != "" && m.Status != "active") {
+			continue
+		}
+		mi := ModelInfo{ID: id, Name: clip(strings.TrimSpace(m.Name), 120), Context: m.Limit.Context, Output: m.Limit.Output,
+			Reasoning: m.Reasoning, Released: clip(strings.TrimSpace(m.ReleaseDate), 10)}
+		if m.Cost != nil {
+			mi.Cost = &ModelCost{Input: m.Cost.Input, Output: m.Cost.Output}
+		}
+		if out = append(out, mi); len(out) == maxModelInfo {
+			break
+		}
+	}
+	return out
 }
 
 // openCodeFallback reports the cached list, marked stale, when there is one.
@@ -227,14 +294,21 @@ func sameList(a, b OpenCodeCache) bool {
 
 // RefreshOpenCode runs `opencode models --refresh`, which fetches OpenCode's
 // model catalog from models.dev (network), and makes the next Get list the
-// models again. Once when a program starts is often enough.
+// models again. Once when a program starts is often enough. OpenCode 2
+// keeps its catalog fresh itself, so there it only does the latter.
 func (d *Detector) RefreshOpenCode(ctx context.Context) error {
 	bin := d.Bin(cli.OpenCode)
 	if bin == "" {
 		return errors.New("opencode is not installed")
 	}
-	if _, err := d.output(ctx, 2*time.Minute, bin, "models", "--refresh"); err != nil {
+	v, err := d.output(ctx, 20*time.Second, bin, "--version")
+	if err != nil {
 		return err
+	}
+	if strings.HasPrefix(ParseVersion(string(v)), "1.") {
+		if _, err := d.output(ctx, 2*time.Minute, bin, "models", "--refresh"); err != nil {
+			return err
+		}
 	}
 	d.mu.Lock()
 	d.at = time.Time{}

@@ -177,3 +177,38 @@ func TestDetectorOpenCodeWithoutOpenRouter(t *testing.T) {
 		t.Error("the verbose list was asked for")
 	}
 }
+
+// OpenCode 2: --standalone keeps the background service out of it, and the
+// details of OpenRouter's models come from the catalog in the cache folder.
+func TestDetectorOpenCode2Models(t *testing.T) {
+	bin, home := t.TempDir(), t.TempDir()
+	oc := script(t, bin, "opencode", `case "$*" in --version) echo "opencode v2.6.7" ;;
+"models --standalone") printf 'opencode/a-free\nopenrouter/x/good\nopenrouter/x/old\nopenrouter/x/chat-only\n' ;; *) echo "$*" >> `+bin+`/other; exit 1 ;; esac`)
+	d := &Detector{Only: []string{cli.OpenCode}, Home: home, Env: []string{"PATH=/usr/bin:/bin"}, Bins: map[string]string{cli.OpenCode: oc}, TTL: time.Nanosecond}
+	// No catalog yet: the list without details.
+	if i := d.Get(context.Background())[cli.OpenCode]; i.Version != "2.6.7" || len(i.Models) != 4 || len(i.ModelInfo) != 0 {
+		t.Errorf("without a catalog: %+v", i)
+	}
+	cat := filepath.Join(home, ".cache", "opencode")
+	if err := os.MkdirAll(cat, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cat, "models.json"), []byte(`{"openrouter":{"models":{
+		"x/good":{"id":"x/good","name":"Good","reasoning":true,"tool_call":true,"release_date":"2026-01-02","limit":{"context":1000,"output":10},"cost":{"input":1.5,"output":3}},
+		"x/old":{"name":"Old","tool_call":true,"status":"deprecated"},"x/chat-only":{"name":"Chat"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	i := d.Get(context.Background())[cli.OpenCode]
+	if !slices.Equal(i.Models, []string{"opencode/a-free", "openrouter/x/good"}) || len(i.ModelInfo) != 1 {
+		t.Fatalf("%+v", i)
+	}
+	if m := i.ModelInfo[0]; m.Name != "Good" || !m.Reasoning || m.Context != 1000 || m.Cost.Input != 1.5 || m.Released != "2026-01-02" {
+		t.Errorf("%+v", m)
+	}
+	if err := d.RefreshOpenCode(context.Background()); err != nil {
+		t.Error(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(bin, "other")); err == nil {
+		t.Errorf("also ran %q", b)
+	}
+}

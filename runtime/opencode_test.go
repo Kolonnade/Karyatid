@@ -700,6 +700,7 @@ func TestOpenCodeStartServerEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := ocTestSpec(t)
+	spec.OpenCodeVersion = "1.19.5"
 	spec.Bin, spec.MCPURL, spec.MCPSecret, spec.System = bin, "http://127.0.0.1:9/mcp", "mcp-secret", "Be brief."
 	spec.Env = confine.CleanEnv(append(os.Environ(), "OPENCODE_SERVER_PASSWORD=leak", "OPENCODE_CONFIG_CONTENT={}"), confine.EnvOptions{Runtime: OpenCode})
 	_, err := startOCServer(context.Background(), &spec, bin)

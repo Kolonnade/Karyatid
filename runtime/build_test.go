@@ -19,7 +19,7 @@ func job(t *testing.T, rt, access, model, effort, session string) *Job {
 		System: "You are a terse release engineer.\nSay \"done\" when done.", Prompt: "Is the release ready?",
 		WorkDir: filepath.Join(dir, "work"), StateDir: dir, SessionID: session,
 		MCPURL: "https://app.example/mcp", MCPSecret: "not-a-real-token", MCPName: "acme", TokenEnv: "ACME_RUN_TOKEN",
-		UnsandboxedShell: true, CodexEnvHome: filepath.Join(dir, "codex-home")}
+		UnsandboxedShell: true, OpenCodeVersion: "1.19.5", CodexEnvHome: filepath.Join(dir, "codex-home")}
 }
 
 // flagValue returns the value after flag, or "" and false.

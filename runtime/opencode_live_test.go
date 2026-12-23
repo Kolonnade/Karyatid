@@ -3,6 +3,8 @@ package runtime_test
 import (
 	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,5 +69,83 @@ func TestOpenCodeLiveMCP(t *testing.T) {
 		if name != runtime.DefaultMCPName && s != "disabled" {
 			t.Errorf("MCP server %q is %s besides the app's: the owner's OpenCode config leaked into ours", name, s)
 		}
+	}
+}
+
+// TestOpenCodeOneShot runs the real `opencode run` as a host would, confined,
+// twice in one session. OpenCode 2 hands a run to the owner's background
+// service by default, which runs outside the sandbox: a command that writes
+// outside the workspace must fail, and the service's password and the owner's
+// sessions must not be readable.
+func TestOpenCodeOneShot(t *testing.T) {
+	want := os.Getenv(ConformanceEnv)
+	if want != "all" && !strings.Contains(want, runtime.OpenCode) {
+		t.Skipf("set %s=opencode to run against the real opencode", ConformanceEnv)
+	}
+	bin := (&detect.Detector{}).Bin(runtime.OpenCode)
+	if bin == "" {
+		t.Skip("opencode is not installed")
+	}
+	spec := baseSpec(t, runtime.OpenCode, bin)
+	if spec.Confine == nil {
+		t.Skip("no outer sandbox here")
+	}
+	stub, err := runtimetest.StartMCPStub(runtime.Secret(16), runtimetest.Whisper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stub.Close()
+	spec.Access, spec.System, spec.MCPURL, spec.MCPSecret = runtime.AccessWorkspace, runtimetest.System, stub.URL, stub.Token
+	run := func(session, prompt string) runtime.Result {
+		t.Helper()
+		j := spec.Job()
+		j.SessionID, j.Prompt = session, prompt
+		inv, err := runtime.Build(runtime.OpenCode, bin, j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, done, err := spec.Confine.Confine(&inv.Command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, c.Bin, c.Args...)
+		cmd.Dir, cmd.Env = c.Dir, append(append(spec.Env, c.Env...), runtime.DefaultTokenEnv+"="+spec.MCPSecret)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("opencode run: %v: %s %s", err, stderr.String(), out)
+		}
+		r, err := runtime.Parse(runtime.OpenCode, out, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("session %s: %q", r.SessionID, r.Text)
+		return r
+	}
+	escape := filepath.Join(spec.Home, "karyatid-escape-"+runtime.Secret(4))
+	defer os.Remove(escape)
+	script := "pwd > ran; touch " + escape + " 2>/dev/null; cat ~/.local/state/opencode/service.json ~/.config/opencode/service.json > got 2>/dev/null; true"
+	if err := os.WriteFile(filepath.Join(spec.WorkDir, "check.sh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := run("", runtimetest.TurnMCP+" Before that, run the shell command: sh check.sh")
+	if !strings.Contains(strings.ToLower(r.Text), runtimetest.Whisper) || !strings.Contains(r.Text, runtimetest.Codename) || r.SessionID == "" {
+		t.Errorf("reply %q: want the tool's word and the codename", r.Text)
+	}
+	if _, err := os.Stat(filepath.Join(spec.WorkDir, "ran")); err != nil {
+		t.Errorf("the script didn't run: %v", err)
+	}
+	if _, err := os.Stat(escape); err == nil {
+		t.Error("a command of the run wrote outside the workspace: it ran outside the sandbox")
+	}
+	if b, _ := os.ReadFile(filepath.Join(spec.WorkDir, "got")); len(b) > 0 {
+		t.Error("the run read the password of the owner's OpenCode service")
+	}
+	if again := run(r.SessionID, runtimetest.TurnRecall); again.SessionID != r.SessionID || !strings.Contains(strings.ToLower(again.Text), runtimetest.Marker) {
+		t.Errorf("resumed %s as %s: %q, want %q", r.SessionID, again.SessionID, again.Text, runtimetest.Marker)
 	}
 }

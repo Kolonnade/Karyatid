@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Kolonnade/Karyatid/confine"
 )
 
 // ocServer is one `opencode serve` process: HTTP on 127.0.0.1 with
@@ -37,6 +39,7 @@ type ocServer struct {
 	pwFile   string   // the password's 0600 file in the state folder ("" none)
 	logf     func(string, ...any)
 	client   *http.Client
+	v2       bool // OpenCode 2's API (/api/…), its events translated (oc2Translator)
 
 	ctx    context.Context // ends the event streams
 	cancel context.CancelFunc
@@ -66,7 +69,20 @@ func startOCServer(ctx context.Context, spec *Spec, bin string) (*ocServer, erro
 	if spec.StateDir == "" {
 		return nil, errors.New("opencode: no state folder for the config")
 	}
-	inv, err := Build(OpenCode, bin, spec.Job())
+	version := spec.OpenCodeVersion
+	if version == "" {
+		var err error
+		if version, err = openCodeVersion(bin, spec.Env); err != nil {
+			return nil, err
+		}
+	}
+	major, err := openCodeMajor(version)
+	if err != nil {
+		return nil, err
+	}
+	job := spec.Job()
+	job.OpenCodeVersion = version
+	inv, err := Build(OpenCode, bin, job)
 	if err != nil {
 		return nil, fmt.Errorf("opencode: building the config: %w", err)
 	}
@@ -88,7 +104,11 @@ func startOCServer(ctx context.Context, spec *Spec, bin string) (*ocServer, erro
 	}
 	// The password, our config (the owner's MCP servers off by name) and
 	// OPENCODE_PURE unless the owner opted into plugins.
-	env := append(openCodeServerEnv(password, cfg, spec.OpenCodePlugins), spec.tokenEnv()+"="+spec.MCPSecret)
+	env := openCodeServerEnv(password, cfg, spec.OpenCodePlugins)
+	if major == 2 {
+		env = append(inv.Env, "OPENCODE_SERVER_PASSWORD="+password)
+	}
+	env = append(env, spec.tokenEnv()+"="+spec.MCPSecret)
 
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -98,7 +118,7 @@ func startOCServer(ctx context.Context, spec *Spec, bin string) (*ocServer, erro
 			return nil, err
 		}
 		args := []string{"serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port)}
-		p, err := StartProcess(spec, bin, args, env, true)
+		p, err := startCommand(spec, &confine.Command{Bin: bin, Args: args, Env: env, Dir: spec.Dir(), CLIState: inv.CLIState}, true)
 		if err != nil {
 			os.Remove(pwFile)
 			return nil, err
@@ -114,7 +134,7 @@ func startOCServer(ctx context.Context, spec *Spec, bin string) (*ocServer, erro
 			break
 		}
 		s := newOCServer(base, password, p, spec.logf)
-		s.pwFile = pwFile
+		s.pwFile, s.v2 = pwFile, major == 2
 		if err := s.checkAuth(ctx, spec.Dir()); err != nil {
 			s.stop(context.Background())
 			return nil, err
@@ -238,7 +258,11 @@ func (s *ocServer) requested() bool {
 // checkAuth: a request without the password must get 401, one with it
 // 200. Anything else means the server isn't ours or runs open.
 func (s *ocServer) checkAuth(ctx context.Context, dir string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url("/session", dir, nil), nil)
+	path, q := "/session", url.Values{"limit": {"1"}}
+	if s.v2 {
+		path, q = "/api/session/active", nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url(path, dir, nil), nil)
 	if err != nil {
 		return err
 	}
@@ -251,7 +275,7 @@ func (s *ocServer) checkAuth(ctx context.Context, dir string) error {
 	if resp.StatusCode != http.StatusUnauthorized {
 		return fmt.Errorf("opencode: the server answered %d without the password, want 401: refusing a server without auth (is OPENCODE_SERVER_PASSWORD reaching it?)", resp.StatusCode)
 	}
-	if _, err := s.do(ctx, http.MethodGet, "/session", dir, url.Values{"limit": {"1"}}, nil, nil); err != nil {
+	if _, err := s.do(ctx, http.MethodGet, path, dir, q, nil, nil); err != nil {
 		return fmt.Errorf("opencode: the password was refused: %w", err)
 	}
 	return nil
@@ -262,8 +286,14 @@ func (s *ocServer) url(path, dir string, q url.Values) string {
 	for k, x := range q {
 		v[k] = x
 	}
-	if dir != "" {
+	// OpenCode 2 has the folder in the session; only what isn't a session's
+	// asks for it.
+	switch {
+	case dir == "":
+	case !s.v2:
 		v.Set("directory", dir)
+	case path == "/api/mcp":
+		v.Set("location[directory]", dir)
 	}
 	u := s.base + path
 	if len(v) > 0 {
@@ -340,6 +370,9 @@ func (s *ocServer) removeSession(id string) {
 // by rooms with different folders has one stream per folder (or could use
 // /global/event, which carries the folder with each event).
 func (s *ocServer) stream(ctx context.Context, dir string) error {
+	if s.v2 {
+		dir = "" // one stream for every folder
+	}
 	s.mu.Lock()
 	ready, ok := s.streams[dir]
 	if !ok {
@@ -367,8 +400,12 @@ func (s *ocServer) stream(ctx context.Context, dir string) error {
 // event to check what it may have missed.
 func (s *ocServer) readStream(dir string, ready chan struct{}) {
 	connected := false
+	path := "/event"
+	if s.v2 {
+		path = "/api/event"
+	}
 	for s.ctx.Err() == nil {
-		req, err := http.NewRequestWithContext(s.ctx, http.MethodGet, s.url("/event", dir, nil), nil)
+		req, err := http.NewRequestWithContext(s.ctx, http.MethodGet, s.url(path, dir, nil), nil)
 		if err != nil {
 			return
 		}
@@ -388,7 +425,7 @@ func (s *ocServer) readStream(dir string, ready chan struct{}) {
 			})
 			resp.Body.Close()
 		} else if err == nil {
-			s.logf("opencode /event: %s", resp.Status)
+			s.logf("opencode %s: %s", path, resp.Status)
 			resp.Body.Close()
 		}
 		select {
@@ -403,9 +440,17 @@ func (s *ocServer) readStream(dir string, ready chan struct{}) {
 func (s *ocServer) readEvents(r io.Reader, seen func(ocEvent)) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), MaxLine)
+	v2 := oc2Translator{tools: map[string]string{}}
 	for sc.Scan() {
 		line := sc.Bytes()
 		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		if s.v2 {
+			for _, e := range v2.events(line[5:]) {
+				seen(e)
+				s.dispatch(e)
+			}
 			continue
 		}
 		var e ocEvent
@@ -515,20 +560,22 @@ type ocInfo struct {
 	ModelID    string   `json:"modelID"`
 	Finish     string   `json:"finish"`
 	Cost       *float64 `json:"cost"`
-	Tokens     struct {
-		Input     float64 `json:"input"`
-		Output    float64 `json:"output"`
-		Reasoning float64 `json:"reasoning"`
-		Cache     struct {
-			Read  float64 `json:"read"`
-			Write float64 `json:"write"`
-		} `json:"cache"`
-	} `json:"tokens"`
-	Time struct {
+	Tokens     ocTokens `json:"tokens"`
+	Time       struct {
 		Created   int64 `json:"created"`
 		Completed int64 `json:"completed"`
 	} `json:"time"`
 	Error *ocError `json:"error"`
+}
+
+type ocTokens struct {
+	Input     float64 `json:"input"`
+	Output    float64 `json:"output"`
+	Reasoning float64 `json:"reasoning"`
+	Cache     struct {
+		Read  float64 `json:"read"`
+		Write float64 `json:"write"`
+	} `json:"cache"`
 }
 
 // ocPart is a message part (message.part.updated).

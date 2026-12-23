@@ -42,7 +42,11 @@ func StartProcess(spec *Spec, bin string, args, env []string, pipes bool) (*Proc
 	if bin == "" {
 		return nil, errors.New("runtime: no executable")
 	}
-	inv := &confine.Command{Bin: bin, Args: args, Env: env, Dir: spec.Dir()}
+	return startCommand(spec, &confine.Command{Bin: bin, Args: args, Env: env, Dir: spec.Dir()}, pipes)
+}
+
+func startCommand(spec *Spec, inv *confine.Command, pipes bool) (*Process, error) {
+	bin := inv.Bin
 	cleanup := func() {}
 	if spec.Confine != nil {
 		w, c, err := spec.Confine.Confine(inv)

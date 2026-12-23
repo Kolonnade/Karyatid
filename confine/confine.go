@@ -26,7 +26,10 @@ package confine
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
+
+	"github.com/Kolonnade/Karyatid/cli"
 )
 
 // Command is a command line to confine.
@@ -39,7 +42,15 @@ type Command struct {
 	Env []string
 	// Dir is the working folder.
 	Dir string
+	// CLIState, when set, is what the CLI keeps its state in for this
+	// command, instead of the folders the owner's own sessions use
+	// (CLIState), which are then closed.
+	CLIState *StatePaths
 }
+
+// StatePaths are folders and files a CLI may read and write (RW) or only
+// read (RO).
+type StatePaths struct{ RW, RO []string }
 
 // ProxyEnv are the variables that send a CLI's traffic through the proxy
 // at url, keeping localhost (an MCP endpoint of the
@@ -130,6 +141,11 @@ func (s *Sandbox) Jail() *Jail {
 	}
 	j := newJail(s.Runtime, s.Home, s.CodexHome, s.Work, s.Scratch, s.State, s.Deny, s.Allow, s.Protect, s.Environ)
 	j.DenyHome = s.DenyHome
+	if s.Runtime == cli.OpenCode {
+		// The password of the owner's OpenCode 2 service, which would run
+		// anything it is asked to outside the sandbox.
+		j.Hide = append(j.Hide, filepath.Join(s.Home, ".local/state/opencode/service.json"), filepath.Join(s.Home, ".config/opencode/service.json"))
+	}
 	if s.CodexEnvHome != "" && s.CodexEnvHome != s.CodexHome {
 		j.RW = append(j.RW, s.CodexEnvHome)
 	}
@@ -156,6 +172,12 @@ func (s *Sandbox) Confine(cmd *Command) (*Command, func(), error) {
 		return nil, nil, errors.New("sandbox: no home folder")
 	}
 	j := s.Jail()
+	if st := cmd.CLIState; st != nil {
+		rw, ro, _, _ := CLIState(s.Runtime, s.Home, s.CodexHome)
+		own := func(p string) bool { return slices.Contains(rw, p) || slices.Contains(ro, p) }
+		j.RW = append(slices.DeleteFunc(slices.Clone(j.RW), own), st.RW...)
+		j.RO = append(slices.DeleteFunc(slices.Clone(j.RO), own), st.RO...)
+	}
 	in := *cmd
 	in.Env = slices.Clone(cmd.Env)
 	cleanup := func() {}

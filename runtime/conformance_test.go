@@ -82,6 +82,19 @@ func baseSpec(t *testing.T, rt, bin string) runtime.Spec {
 	if v, ok := os.LookupEnv(key + "_EFFORT"); ok {
 		spec.Effort = v
 	}
+	if rt == runtime.OpenCode {
+		// The folders OpenCode 2 agents get for their sessions (Build).
+		glob := filepath.Join(home, ".local/share/karyatid/opencode/*")
+		before, _ := filepath.Glob(glob)
+		t.Cleanup(func() {
+			after, _ := filepath.Glob(glob)
+			for _, d := range after {
+				if b, err := os.ReadFile(filepath.Join(d, "agent")); err == nil && strings.TrimSpace(string(b)) == work && !slices.Contains(before, d) {
+					os.RemoveAll(d)
+				}
+			}
+		})
+	}
 	if rt == runtime.Codex {
 		spec.CodexHome = codexhome.Dir(home, os.Environ())
 		mirror := filepath.Join(state, "codex-home")

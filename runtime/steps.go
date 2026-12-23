@@ -590,7 +590,7 @@ func (e *StepExtractor) formatToolStep(tool string, input map[string]json.RawMes
 			return e.finalizeStep("Loading skill "+sk, "skill", now)
 		}
 		return e.finalizeStep("Loading skill", "skill", now)
-	case "task", "agent":
+	case "task", "agent", "subagent":
 		return e.finalizeStep("Running subagent", "agent", now)
 	case "todowrite", "todo_write":
 		return e.finalizeStep("Updating plan", "todo", now)
@@ -692,7 +692,7 @@ func (e *StepExtractor) subagentStep(verb, id string, input map[string]json.RawM
 // isSubagentTool reports whether a tool call starts a subagent.
 func isSubagentTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "agent", "task":
+	case "agent", "task", "subagent":
 		return true
 	}
 	return false

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -34,6 +35,10 @@ import (
 //     session.compacted.
 //   - Stop: SIGTERM.
 //
+// That is OpenCode 1.x. 2.x has the same steps under /api/session, with
+// other events, which its stream hands on as the 1.x ones (oc2Translator),
+// and a compaction that only starts with its request.
+//
 // The aborted request stays in the session's history and a model
 // has been seen answering it on the next turn. So the first turn after an
 // interrupted one starts with a short synthetic note saying the previous
@@ -45,7 +50,8 @@ func init() {
 }
 
 // openCodeCaps: rights per turn (per-message system and tools), the task
-// tool's subagents, and one server for many sessions. No steering and no
+// tool's subagents, and one server for many sessions. Which OpenCode it is
+// shows at the start: 2.x has no rights per turn. No steering and no
 // queue of its own that keeps turns apart: held for the boundary.
 var openCodeCaps = Capabilities{RightsPerTurn: true, Subagents: true, SharedProcess: true}
 
@@ -83,9 +89,17 @@ func newOpenCode() *openCode {
 	return &openCode{turns: NewTurns(256), queue: newOCQueue(), exited: make(chan struct{}), compacting: make(chan struct{}, 1)}
 }
 
-func (o *openCode) Capabilities() Capabilities { return openCodeCaps }
-func (o *openCode) Events() <-chan Event       { return o.turns.Events() }
-func (o *openCode) Idle() bool                 { return o.turns.Idle() }
+func (o *openCode) Capabilities() Capabilities {
+	c := openCodeCaps
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.srv != nil && o.srv.v2 {
+		c.RightsPerTurn = false // OpenCode 2's prompts have no system and tools
+	}
+	return c
+}
+func (o *openCode) Events() <-chan Event { return o.turns.Events() }
+func (o *openCode) Idle() bool           { return o.turns.Idle() }
 
 func (o *openCode) SessionID() string {
 	o.mu.Lock()
@@ -117,6 +131,7 @@ func newOCTurn(id string) *ocTurn {
 // own end).
 type ocCompaction struct {
 	compacted bool
+	errText   string // OpenCode 2 reports a failure as an event
 	settled   chan struct{}
 	acc       *ocTurn // the summary message's usage
 }
@@ -170,7 +185,12 @@ func (o *openCode) attach(ctx context.Context, srv *ocServer, own bool) error {
 	var sess struct {
 		ID string `json:"id"`
 	}
-	if spec.ResumeID != "" {
+	if srv.v2 {
+		var err error
+		if sess.ID, err = o.open2(ctx, srv, spec); err != nil {
+			return err
+		}
+	} else if spec.ResumeID != "" {
 		if _, err := srv.do(ctx, http.MethodGet, "/session/"+url.PathEscape(spec.ResumeID), dir, nil, nil, &sess); err != nil {
 			return fmt.Errorf("opencode: resuming session %s: %w", spec.ResumeID, err)
 		}
@@ -210,6 +230,10 @@ func (o *openCode) attach(ctx context.Context, srv *ocServer, own bool) error {
 // checkAborted: a resumed session whose last assistant message was
 // aborted gets the cancelled note with its next turn.
 func (o *openCode) checkAborted(ctx context.Context) {
+	if o.srv.v2 {
+		o.checkAborted2(ctx)
+		return
+	}
 	var msgs []struct {
 		Info ocInfo `json:"info"`
 	}
@@ -255,8 +279,12 @@ func (o *openCode) live() (*ocServer, error) {
 }
 
 func (o *openCode) Send(ctx context.Context, t Turn) (Delivery, error) {
-	if _, err := o.live(); err != nil {
+	srv, err := o.live()
+	if err != nil {
 		return 0, err
+	}
+	if srv.v2 && t.HasRights() {
+		return 0, ErrRightsPerTurn
 	}
 	// A compaction runs its own busy period: wait for it to settle.
 	select {
@@ -307,7 +335,15 @@ func (o *openCode) prompt(ctx context.Context, t Turn) error {
 	if len(t.Tools) > 0 {
 		body["tools"] = t.Tools
 	}
-	_, err := srv.do(ctx, http.MethodPost, "/session/"+url.PathEscape(sid)+"/prompt_async", dir, nil, body, nil)
+	path := "/session/" + url.PathEscape(sid) + "/prompt_async"
+	if srv.v2 {
+		text := t.Text
+		if note {
+			text = ocCancelledNote + "\n\n" + text
+		}
+		path, body = oc2Session(sid)+"/prompt", map[string]any{"text": text}
+	}
+	_, err := srv.do(ctx, http.MethodPost, path, dir, nil, body, nil)
 	if err != nil {
 		o.mu.Lock()
 		if o.cur != nil && o.cur.id == t.ID {
@@ -349,7 +385,11 @@ func (o *openCode) Interrupt(ctx context.Context) error {
 	}
 	sid, dir := o.sid, o.dir
 	o.mu.Unlock()
-	if _, err := srv.do(ctx, http.MethodPost, "/session/"+url.PathEscape(sid)+"/abort", dir, nil, nil, nil); err != nil {
+	path := "/session/" + url.PathEscape(sid) + "/abort"
+	if srv.v2 {
+		path = oc2Session(sid) + "/interrupt"
+	}
+	if _, err := srv.do(ctx, http.MethodPost, path, dir, nil, nil, nil); err != nil {
 		return err
 	}
 	// The idle normally follows in ~10 ms. If the abort came before the
@@ -392,22 +432,29 @@ func (o *openCode) Compact(ctx context.Context) error {
 		}
 		o.mu.Unlock()
 	}()
-	if provider == "" {
+	// How long to wait for the end once the request has returned.
+	settle := 15 * time.Second
+	if srv.v2 {
+		// It only starts the compaction.
+		settle = 10 * time.Minute
+		if _, err := srv.do(ctx, http.MethodPost, oc2Session(sid)+"/compact", dir, nil, map[string]any{}, nil); err != nil {
+			return err
+		}
+	} else if provider == "" {
 		return errors.New("opencode: no model to compact with (Spec.Model is not provider/model and no turn has run)")
-	}
-	if _, err := srv.do(ctx, http.MethodPost, "/session/"+url.PathEscape(sid)+"/summarize", dir, nil,
+	} else if _, err := srv.do(ctx, http.MethodPost, "/session/"+url.PathEscape(sid)+"/summarize", dir, nil,
 		map[string]string{"providerID": provider, "modelID": model}, nil); err != nil {
 		return err
 	}
 	// summarize returns once the summary is written; session.compacted
 	// and the busy period's idle follow.
-	t := time.NewTimer(15 * time.Second)
+	t := time.NewTimer(settle)
 	defer t.Stop()
 	select {
 	case <-c.settled:
 	case <-t.C:
 		if busy, err := o.serverBusy(ctx); err != nil || busy {
-			return fmt.Errorf("opencode: compaction didn't settle within 15s (busy %v, %v)", busy, err)
+			return fmt.Errorf("opencode: compaction didn't settle within %s (busy %v, %v)", settle, busy, err)
 		}
 	case <-o.exited:
 		return ErrExited
@@ -415,8 +462,11 @@ func (o *openCode) Compact(ctx context.Context) error {
 		return ctx.Err()
 	}
 	o.mu.Lock()
-	u := o.usage(c.acc)
+	u, failed := o.usage(c.acc), c.errText
 	o.mu.Unlock()
+	if failed != "" {
+		return fmt.Errorf("opencode: compacting: %s", failed)
+	}
 	if u.Tokens() == 0 {
 		u = nil
 	}
@@ -455,6 +505,14 @@ func (o *openCode) serverBusy(ctx context.Context) (bool, error) {
 	o.mu.Lock()
 	srv, sid, dir := o.srv, o.sid, o.dir
 	o.mu.Unlock()
+	if srv.v2 {
+		var active struct {
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		_, err := srv.do(ctx, http.MethodGet, "/api/session/active", dir, nil, nil, &active)
+		_, busy := active.Data[sid]
+		return busy, err
+	}
 	var st map[string]ocStatus
 	if _, err := srv.do(ctx, http.MethodGet, "/session/status", dir, nil, nil, &st); err != nil {
 		return false, err
@@ -484,7 +542,7 @@ func (o *openCode) handle(e ocEvent) bool {
 		}
 	case "session.idle":
 		o.mu.Lock()
-		if c := o.comp; c != nil && c.compacted {
+		if c := o.comp; c != nil && (c.compacted || c.errText != "") {
 			select {
 			case <-c.settled:
 			default:
@@ -507,6 +565,8 @@ func (o *openCode) handle(e ocEvent) bool {
 			} else if p.Error != nil {
 				cur.errText = p.Error.text()
 			}
+		} else if o.comp != nil && o.srv.v2 {
+			o.comp.errText = p.Error.text()
 		}
 		o.mu.Unlock()
 	case "session.compacted":
@@ -731,6 +791,9 @@ func (o *openCode) fetchTurn() (*usage.Usage, string) {
 	o.mu.Lock()
 	srv, sid, dir := o.srv, o.sid, o.dir
 	o.mu.Unlock()
+	if srv.v2 {
+		return o.fetchTurn2(ctx, srv, sid)
+	}
 	var msgs []struct {
 		Info  ocInfo   `json:"info"`
 		Parts []ocPart `json:"parts"`
@@ -819,7 +882,11 @@ func (o *openCode) answerPermission(id string) {
 	o.spec.logf("opencode: permission request %s answered %s", id, reply)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := o.srv.do(ctx, http.MethodPost, "/permission/"+url.PathEscape(id)+"/reply", o.dir, nil, map[string]string{"reply": reply}, nil); err != nil {
+	path, body := "/permission/"+url.PathEscape(id)+"/reply", map[string]string{"reply": reply}
+	if o.srv.v2 {
+		path, body = oc2Session(o.SessionID())+path, map[string]string{"decision": reply}
+	}
+	if _, err := o.srv.do(ctx, http.MethodPost, path, o.dir, nil, body, nil); err != nil {
 		o.spec.logf("opencode: answering permission %s: %v", id, err)
 	}
 }
@@ -831,7 +898,11 @@ func (o *openCode) rejectQuestion(id string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := o.srv.do(ctx, http.MethodPost, "/question/"+url.PathEscape(id)+"/reject", o.dir, nil, nil, nil); err != nil {
+	method, path := http.MethodPost, "/question/"+url.PathEscape(id)+"/reject"
+	if o.srv.v2 {
+		method, path = http.MethodDelete, oc2Session(o.SessionID())+"/form/"+url.PathEscape(id)
+	}
+	if _, err := o.srv.do(ctx, method, path, o.dir, nil, nil, nil); err != nil {
 		o.spec.logf("opencode: rejecting question %s: %v", id, err)
 	}
 }
@@ -871,6 +942,9 @@ func (o *openCode) MCPStatus(ctx context.Context) (map[string]string, error) {
 	srv, err := o.live()
 	if err != nil {
 		return nil, err
+	}
+	if srv.v2 {
+		return o.mcpStatus2(ctx, srv)
 	}
 	var m map[string]struct {
 		Status string `json:"status"`

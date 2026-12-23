@@ -152,6 +152,9 @@ type Spec struct {
 	// inside it with its rights; without it the server starts with
 	// OPENCODE_PURE.
 	OpenCodePlugins bool
+	// OpenCodeVersion is the installed OpenCode's version, such as
+	// "2.6.7"; without it the adapter asks the executable.
+	OpenCodeVersion string
 
 	// MCPURL is the app's MCP endpoint for this process (streamable HTTP;
 	// "" for none), and MCPSecret the bearer it wants: best a per-process
@@ -256,7 +259,7 @@ func (s *Spec) Job() *Job {
 		CodexHome: s.CodexHome, CodexEnvHome: s.CodexEnvHome,
 		Deny: s.Deny, HomeDeny: s.HomeDeny, Outer: s.Outer, UnsandboxedShell: s.UnsandboxedShell,
 		CodexNetwork: s.CodexNetwork, NetHosts: s.NetHosts,
-		Skills: s.Skills, Compact: s.Compact, OpenCodePlugins: s.OpenCodePlugins,
+		Skills: s.Skills, Compact: s.Compact, OpenCodePlugins: s.OpenCodePlugins, OpenCodeVersion: s.OpenCodeVersion,
 		// The owner's OpenCode configs are found from these, so their MCP
 		// servers are turned off by name.
 		Home: s.Home, Env: s.Env,
