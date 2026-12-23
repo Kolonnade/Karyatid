@@ -224,6 +224,12 @@ func buildOpenCode2(bin string, j *Job) (*Invocation, error) {
 		// otherwise come after their own.
 		"agents": map[string]any{"title": none, "summary": none, "compaction": none},
 	}
+	if j.access() != AccessFull {
+		// OpenCode's tools for its own sessions and worktrees. The rules can't
+		// deny them all: removing a worktree, also with uncommitted work in
+		// it, only asks for edit.
+		cfg["plugins"] = []string{"-opencode.tools"}
+	}
 	if j.Compact != 0 {
 		cfg["compaction"] = map[string]any{"auto": true}
 	}

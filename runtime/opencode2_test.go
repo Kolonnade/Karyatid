@@ -55,7 +55,8 @@ func job2(t *testing.T, access, model, effort, session string) *Job {
 }
 
 type cfg2 struct {
-	MCP struct {
+	Plugins []string `json:"plugins"`
+	MCP     struct {
 		Servers map[string]struct {
 			Type, URL string
 			Disabled  bool
@@ -496,6 +497,17 @@ func TestSetOpenCodeEffort(t *testing.T) {
 		setOpenCodeEffort(cfg, "p", "m", "medium")
 		if b, _ := json.Marshal(cfg); string(b) != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.in, b, c.want)
+		}
+	}
+}
+
+// The tools for OpenCode's own worktrees and sessions are only for full
+// access: the permission rules alone leave worktree_remove on.
+func TestOpenCode2OwnTools(t *testing.T) {
+	for access, off := range map[string]bool{AccessChat: true, AccessWorkspace: true, AccessFull: false} {
+		_, c := build2(t, "/bin/opencode", job2(t, access, "", "", ""))
+		if slices.Contains(c.Plugins, "-opencode.tools") != off {
+			t.Errorf("%s: plugins %q", access, c.Plugins)
 		}
 	}
 }

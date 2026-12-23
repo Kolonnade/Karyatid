@@ -2,10 +2,16 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -147,5 +153,71 @@ func TestOpenCodeOneShot(t *testing.T) {
 	}
 	if again := run(r.SessionID, runtimetest.TurnRecall); again.SessionID != r.SessionID || !strings.Contains(strings.ToLower(again.Text), runtimetest.Marker) {
 		t.Errorf("resumed %s as %s: %q, want %q", r.SessionID, again.SessionID, again.Text, runtimetest.Marker)
+	}
+}
+
+// TestOpenCodeTools: the tools a real OpenCode 2 offers the model are exactly
+// those of the access level. A stand-in provider on this computer records
+// them, so it uses no model. A new release's extra tool shows up here.
+func TestOpenCodeTools(t *testing.T) {
+	want := os.Getenv(ConformanceEnv)
+	if want != "all" && !strings.Contains(want, runtime.OpenCode) {
+		t.Skipf("set %s=opencode to run against the real opencode", ConformanceEnv)
+	}
+	bin := (&detect.Detector{}).Bin(runtime.OpenCode)
+	if bin == "" {
+		t.Skip("opencode is not installed")
+	}
+	if v, err := runtime.OpenCodeVersion(bin, nil); err != nil || strings.HasPrefix(v, "1.") {
+		t.Skipf("OpenCode 2 only: %s %v", v, err)
+	}
+	levels := map[string][]string{
+		runtime.AccessChat:      {"edit", "glob", "grep", "read", "skill", "subagent", "write"},
+		runtime.AccessWorkspace: {"edit", "glob", "grep", "read", "shell", "skill", "subagent", "webfetch", "websearch", "write"},
+	}
+	for access, tools := range levels {
+		var mu sync.Mutex
+		var got []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var q struct {
+				Tools []struct {
+					Function struct{ Name string }
+				}
+			}
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			mu.Lock()
+			for _, x := range q.Tools {
+				if !slices.Contains(got, x.Function.Name) {
+					got = append(got, x.Function.Name)
+				}
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, `data: {"id":"x","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+		}))
+		home, work := t.TempDir(), t.TempDir()
+		cfg := filepath.Join(home, ".config", "opencode", "opencode.json")
+		if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg, []byte(`{"provider":{"standin":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"`+srv.URL+`/v1","apiKey":"x"},"models":{"m":{"tool_call":true,"limit":{"context":100000,"output":1000}}}}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+		inv, err := runtime.Build(runtime.OpenCode, bin, &runtime.Job{ID: "tools", Model: "standin/m", Access: access, Prompt: "hi",
+			WorkDir: work, Scratch: work, StateDir: t.TempDir(), Home: home, Env: env, Outer: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		cmd := exec.CommandContext(ctx, bin, inv.Args...)
+		cmd.Dir, cmd.Env = work, append(env, inv.Env...)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		srv.Close()
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, tools) {
+			t.Errorf("%s: tools %q, want %q (%v)\n%.2000s", access, got, tools, err, out)
+		}
 	}
 }
