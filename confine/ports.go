@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"net"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -30,6 +30,18 @@ const (
 
 var errNoRunPort = errors.New("no free port for the run: every run port is in use")
 
+// seatbelt is the program the ports are tried with: always the real one, also
+// when an app's tests replace SandboxExec.
+const seatbelt = "/usr/bin/sandbox-exec"
+
+// errNested: this process is itself in a sandbox and can't start another.
+var errNested = errors.New("already in a sandbox")
+
+var known struct {
+	sync.Mutex
+	ports []int
+}
+
 // runPorts are the run ports whose refusal works, found once per process.
 //
 // Seatbelt can't be taken at its word here: when a profile allows
@@ -37,25 +49,32 @@ var errNoRunPort = errors.New("no free port for the run: every run port is in us
 // port numbers and is ignored for the rest (macOS 27). A port is always one
 // or the other. So the range is tried in a real sandbox, and only ports it
 // refuses are used.
-var runPorts = sync.OnceValues(func() ([]int, error) {
-	all := make([]int, RunPortCount)
-	for i := range all {
-		all[i] = RunPortFirst + i
-	}
-	if _, err := os.Stat(SandboxExec); err != nil {
-		return all, nil // no Seatbelt: nothing here limits ports
+func runPorts() ([]int, error) {
+	known.Lock()
+	defer known.Unlock()
+	if known.ports != nil {
+		return known.ports, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ok, err := refusedPorts(ctx)
-	if err == nil && len(ok) == 0 {
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errNested):
+		// Nothing here is confined by Seatbelt, so any port will do.
+		ok = make([]int, RunPortCount)
+		for i := range ok {
+			ok[i] = RunPortFirst + i
+		}
+	case err == nil && len(ok) == 0:
 		err = errors.New("macOS's sandbox refuses none of the run ports")
-	}
-	if err != nil {
+		fallthrough
+	case err != nil:
+		// Not remembered: the next call tries again.
 		return nil, fmt.Errorf("checking which ports the sandbox can refuse: %w", err)
 	}
+	known.ports = ok
 	return ok, nil
-})
+}
 
 // refusedPorts returns the run ports that a jail with a proxy really can't
 // reach. A refused connection fails with another error than one to a port
@@ -67,9 +86,12 @@ func refusedPorts(ctx context.Context) ([]int, error) {
 	for _, p := range j.deniedPorts() {
 		args = append(args, strconv.Itoa(p))
 	}
-	cmd := exec.CommandContext(ctx, SandboxExec, args...)
+	cmd := exec.CommandContext(ctx, seatbelt, args...)
 	cmd.Env = []string{"LC_ALL=C"}
 	out, err := cmd.Output()
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && strings.Contains(string(ee.Stderr), "sandbox_apply: Operation not permitted") {
+		return nil, errNested
+	}
 	if err != nil {
 		return nil, err
 	}

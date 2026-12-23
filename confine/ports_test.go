@@ -165,3 +165,19 @@ func TestRunPortsAreRefused(t *testing.T) {
 		t.Errorf("reachable: %q, want only the run's own %d", got, ports[0])
 	}
 }
+
+// An app's tests may replace SandboxExec by a script that confines nothing:
+// the ports are still those the real sandbox refuses.
+func TestRunPortsIgnoreFakeSandbox(t *testing.T) {
+	needSeatbelt(t)
+	old := SandboxExec
+	SandboxExec = "/usr/bin/false"
+	known.Lock()
+	known.ports = nil
+	known.Unlock()
+	defer func() { SandboxExec = old }()
+	ports, err := runPorts()
+	if err != nil || len(ports) == 0 || len(ports) == RunPortCount {
+		t.Errorf("%d ports, %v", len(ports), err)
+	}
+}

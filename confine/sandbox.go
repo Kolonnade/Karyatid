@@ -30,7 +30,8 @@ func OuterSandbox(ctx context.Context) (string, error) {
 		if _, err := os.Stat(SandboxExec); err != nil {
 			return "", fmt.Errorf("%s is missing", SandboxExec)
 		}
-		out, err := exec.CommandContext(ctx, SandboxExec, "-p", "(version 1)(allow default)", "/usr/bin/true").CombinedOutput()
+		// With a rule: inside a sandbox, one that allows everything still works.
+		out, err := exec.CommandContext(ctx, SandboxExec, "-p", `(version 1)(allow default)(deny file-read* (subpath "/nonexistent"))`, "/usr/bin/true").CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("sandbox-exec does not work here (already inside a sandbox?): %v %s", err, strings.TrimSpace(string(out)))
 		}
