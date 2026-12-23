@@ -176,7 +176,15 @@ func (d *Detector) home() string {
 func (d *Detector) output(ctx context.Context, timeout time.Duration, bin string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// In a folder of its own: OpenCode opens the folder it starts in and
+	// watches everything below it, and a service's is often the home folder.
+	dir, err := os.MkdirTemp("", "karyatid-detect-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
 	if d.Env != nil {
 		cmd.Env = d.Env
 	}
