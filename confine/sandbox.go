@@ -102,9 +102,10 @@ type Jail struct {
 	// cross-session messaging sockets (from SessionSocketPaths), on top of
 	// the fixed ones every jail closes (SessionSocketDirs).
 	SessionSockets []string
-	// UnixSockets are folders whose Unix sockets the CLI may connect to
-	// while the network proxy refuses other outbound traffic, such as a
-	// virtual machine manager's control sockets. Seatbelt only.
+	// UnixSockets are folders whose Unix sockets the CLI may connect to, such
+	// as a virtual machine manager's control sockets. With the network proxy
+	// they are the only ones; without it, sockets outside Home and in RW are
+	// open too. Seatbelt only.
 	UnixSockets []string
 	// Frozen are absolute globs never writable, except their times: some
 	// tools touch the source's times when they clone an image. Seatbelt only.
@@ -300,6 +301,28 @@ func (j *Jail) Seatbelt() string {
 		w(`(allow network-outbound (remote udp "localhost:*"))`)
 		for _, p := range withCanonical(j.UnixSockets) {
 			w(fmt.Sprintf(`(allow network-outbound (remote unix-socket (subpath "%s")))`, sbQuote(p)))
+		}
+	}
+	if j.ProxyPort == 0 {
+		// The rules for files don't cover a connection to a Unix socket. In a
+		// closed folder it is closed too: a database, an SSH agent or a
+		// container manager there would act for the run outside the sandbox.
+		sock := func(verb, match string) {
+			w(fmt.Sprintf(`(%s network-outbound (remote unix-socket (%s)))`, verb, match))
+		}
+		sub := func(p string) string { return fmt.Sprintf(`subpath "%s"`, sbQuote(p)) }
+		for _, p := range withCanonical([]string{j.Home}) {
+			sock("deny", sub(p))
+		}
+		sock("deny", `regex #"^/private/(tmp|var/run)/com\.apple\.launchd\."`) // macOS's SSH agent
+		for _, p := range withCanonical(j.RW) {
+			sock("allow", sub(p))
+		}
+		for _, p := range withCanonical(slices.Concat(j.denyHome(), j.Hide)) {
+			sock("deny", sub(p))
+		}
+		for _, p := range withCanonical(j.UnixSockets) {
+			sock("allow", sub(p))
 		}
 	}
 	// Written for any address these cover IPv6 too, and nothing but this
