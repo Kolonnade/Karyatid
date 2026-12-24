@@ -86,7 +86,8 @@ func TestSeatbeltProfile(t *testing.T) {
 		`(deny file-read* file-write* (regex #"^/[uU][sS][eE][rR][sS]/`,
 		`(allow file-read* (literal "/Users/me/Library/Keychains/login.keychain-db"))`,
 		"(deny network-outbound)",
-		`(allow network-outbound (remote ip "localhost:*"))`,
+		`(allow network-outbound (remote tcp "localhost:*"))`,
+		`(allow network-outbound (remote udp "localhost:*"))`,
 	}
 	last := -1
 	for _, s := range order {
@@ -174,7 +175,7 @@ func TestBwrapArgs(t *testing.T) {
 	j := testJail(home, ws, filepath.Join(home, "missing"))
 	denied := ScanDenied(ws, j.Deny, 8, 1000, time.Second)
 	a := strings.Join(j.Bwrap(denied), " ")
-	for _, want := range []string{"--ro-bind / /", "--tmpfs " + home, "--bind " + ws + " " + ws, "--ro-bind /dev/null " + filepath.Join(ws, "app", ".env")} {
+	for _, want := range []string{"--unshare-pid", "--ro-bind / /", "--tmpfs " + home, "--bind " + ws + " " + ws, "--ro-bind /dev/null " + filepath.Join(ws, "app", ".env")} {
 		if !strings.Contains(a, want) {
 			t.Errorf("bwrap args lack %q: %s", want, a)
 		}

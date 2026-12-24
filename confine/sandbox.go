@@ -41,7 +41,7 @@ func OuterSandbox(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", errors.New("bubblewrap (bwrap) is not installed; install it (apt install bubblewrap, dnf install bubblewrap)")
 		}
-		out, err := exec.CommandContext(ctx, bw, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "/bin/true").CombinedOutput()
+		out, err := exec.CommandContext(ctx, bw, "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "/bin/true").CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("bwrap does not work here (user namespaces off?): %v %s", err, strings.TrimSpace(string(out)))
 		}
@@ -94,6 +94,9 @@ type Jail struct {
 	// ProxyPort; the other run ports, which serve other runs, are refused.
 	// Seatbelt only.
 	Ports []int
+	// DenyPorts are more ports of this machine the CLI may not reach, such
+	// as a database that asks nobody for a password. Seatbelt only.
+	DenyPorts []int
 	// SessionSockets are more places interactive agent sessions keep their
 	// cross-session messaging sockets (from SessionSocketPaths), on top of
 	// the fixed ones every jail closes (SessionSocketDirs).
@@ -271,16 +274,18 @@ func (j *Jail) Seatbelt() string {
 	}
 	if j.ProxyPort > 0 {
 		w("(deny network-outbound)")
-		w(`(allow network-outbound (remote ip "localhost:*"))`)
+		// TCP and UDP by themselves. With one rule for both (remote ip),
+		// Seatbelt ignores the refusal of a single port below for about half
+		// of all ports, which ones depending on the other rules (macOS 27).
+		w(`(allow network-outbound (remote tcp "localhost:*"))`)
+		w(`(allow network-outbound (remote udp "localhost:*"))`)
 		for _, p := range withCanonical(j.UnixSockets) {
 			w(fmt.Sprintf(`(allow network-outbound (remote unix-socket (subpath "%s")))`, sbQuote(p)))
 		}
 	}
-	// Once "localhost:*" is allowed, a rule for one port only works for some
-	// ports, whichever way it is written: runPorts knows them. Written for
-	// any address it covers IPv6 too, and nothing but this machine is
-	// reachable then anyway. Without the proxy every port can be refused, and
-	// only this machine's are.
+	// Written for any address these cover IPv6 too, and nothing but this
+	// machine is reachable then anyway. Without the proxy only this machine's
+	// ports are refused.
 	where := "localhost"
 	if j.ProxyPort > 0 {
 		where = "*"
@@ -305,10 +310,12 @@ func (j *Jail) Seatbelt() string {
 
 // Bwrap returns bubblewrap arguments for the same model: the system read
 // only, an empty home with the allowed paths bound back in, and denied
-// files that exist at the start masked. Linux gets no network filtering:
+// files that exist at the start masked. The run has a process list of its
+// own: it can't see or stop other programs, and whatever it started ends with
+// it. Linux gets no network filtering:
 // bwrap can only cut the network off entirely.
 func (j *Jail) Bwrap(existingDenied []string) []string {
-	a := []string{"--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", j.Home}
+	a := []string{"--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", j.Home}
 	for _, p := range j.RO {
 		if exists(p) {
 			a = append(a, "--ro-bind", p, p)

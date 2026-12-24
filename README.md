@@ -30,7 +30,7 @@ Know the limits of the confinement before you rely on it:
 - **Linux has no host filtering.** There, bubblewrap applies the file policy only. It also masks only denied files that exist when the agent starts, within scan limits. The OpenCode tests have run in it on Debian 13; Claude Code and Codex have not.
 - **Windows has no outer sandbox.** `confine.OuterSandbox` returns an error. The code compiles there but has not been run.
 - **Other processes' environments are readable on macOS.** Seatbelt can't stop a run from reading the environment of the same user's other programs, so don't give those long-lived keys that way, or run agents as a user of their own.
-- **A service for one run listens on a run port** (`confine.ListenRun`, named in `Sandbox.Ports`): under Seatbelt other runs can't reach it. Any other port of this machine is open to every run.
+- **A service for one run listens on a run port** (`confine.ListenRun`, named in `Sandbox.Ports`): under Seatbelt other runs can't reach it. Any other port of this machine is open to every run. Close one with `Jail.DenyPorts`, such as a database that asks for no password (Seatbelt only).
 - **The proxy decides by host name,** not by the address it resolves to or the port, and always allows localhost. Narrowing the list applies to new connections only.
 - **Seatbelt can't be nested.** Under the outer sandbox the CLI's own is turned off (`Spec.Outer`). Set `Outer` only together with `Confine`; alone, it leaves the CLI unconfined.
 - **Redaction is a last line of defense,** not a guarantee.

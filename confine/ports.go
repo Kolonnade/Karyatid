@@ -44,11 +44,10 @@ var known struct {
 
 // runPorts are the run ports whose refusal works, found once per process.
 //
-// Seatbelt can't be taken at its word here: when a profile allows
-// "localhost:*", a rule that refuses one port works for about half of all
-// port numbers and is ignored for the rest (macOS 27). A port is always one
-// or the other. So the range is tried in a real sandbox, and only ports it
-// refuses are used.
+// Seatbelt can't be taken at its word here: whether a rule that refuses one
+// port works depends on how the rest of the profile is written (see
+// Seatbelt), which macOS doesn't document and may change. So the range is
+// tried in a real sandbox, and only ports it refuses are used.
 func runPorts() ([]int, error) {
 	known.Lock()
 	defer known.Unlock()
@@ -133,9 +132,15 @@ func ListenRun() (net.Listener, error) {
 // Port is ln's TCP port.
 func Port(ln net.Listener) int { return ln.Addr().(*net.TCPAddr).Port }
 
-// deniedPorts are the run ports the jail refuses: all but its own.
+// deniedPorts are the ports the jail refuses: DenyPorts, and the run ports
+// but its own.
 func (j *Jail) deniedPorts() []int {
 	var out []int
+	for _, p := range j.DenyPorts {
+		if p > 0 && p < 65536 {
+			out = append(out, p)
+		}
+	}
 	for p := RunPortFirst; p < RunPortFirst+RunPortCount; p++ {
 		if p != j.ProxyPort && !slices.Contains(j.Ports, p) {
 			out = append(out, p)

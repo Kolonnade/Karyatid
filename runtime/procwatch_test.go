@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -52,6 +53,9 @@ func TestProcessOwnSession(t *testing.T) {
 // TestProcessStoppedResumed: a stopped process is reported and
 // resumed with SIGCONT.
 func TestProcessStoppedResumed(t *testing.T) {
+	if goruntime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
 	old := runtime.StoppedCheckInterval
 	runtime.StoppedCheckInterval = 50 * time.Millisecond
 	t.Cleanup(func() { runtime.StoppedCheckInterval = old })
@@ -109,6 +113,9 @@ func TestProcessStoppedResumed(t *testing.T) {
 // pty), and its CLI touches the tty. In a background group of the terminal's session that stopped it
 // (SIGTTOU); in a session of its own it has no tty to touch, and runs on.
 func TestProcessUnderTerminal(t *testing.T) {
+	if goruntime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
 	if os.Getenv("KARYATID_TTY_HELPER") == "1" {
 		return
 	}

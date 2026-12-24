@@ -148,7 +148,11 @@ func TestRunPortsAreRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%d of %d run ports can be refused", len(ports), RunPortCount)
+	if len(ports) != RunPortCount {
+		// Not wrong: the others are not used. But the profile's form no
+		// longer does what Seatbelt says.
+		t.Errorf("only %d of %d run ports can be refused", len(ports), RunPortCount)
+	}
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	j := newJail("claude", home, "", home, "", "", nil, nil, nil, nil)
 	j.ProxyPort = ports[0]
@@ -177,7 +181,37 @@ func TestRunPortsIgnoreFakeSandbox(t *testing.T) {
 	known.Unlock()
 	defer func() { SandboxExec = old }()
 	ports, err := runPorts()
-	if err != nil || len(ports) == 0 || len(ports) == RunPortCount {
+	if err != nil || len(ports) == 0 {
 		t.Errorf("%d ports, %v", len(ports), err)
+	}
+}
+
+// DenyPorts are refused whatever their number, over IPv4 and IPv6, and the
+// ports next to them are not.
+func TestSeatbeltDenyPorts(t *testing.T) {
+	needSeatbelt(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	deny := []int{5432, 5433, 6379, 8090, 3306, 27017, 11434, 1234}
+	script := `for h in 127.0.0.1 ::1 localhost; do for p in "$@"; do { exec 3<>/dev/tcp/$h/$p; } 2>&1 | grep -q "not permitted" && echo $p; done; done`
+	for _, proxy := range []int{0, RunPortFirst} {
+		// In every rotation: Seatbelt's old trouble depended on the order.
+		for i := range deny {
+			d := append(append([]int{}, deny[i:]...), deny[:i]...)
+			j := newJail("claude", home, "", home, "", "", nil, nil, nil, nil)
+			j.ProxyPort, j.DenyPorts = proxy, d
+			args := []string{"-p", j.Seatbelt(), "/bin/bash", "-c", script, "bash"}
+			want := ""
+			for _, p := range d {
+				args = append(args, strconv.Itoa(p), strconv.Itoa(p+1000))
+				want += strconv.Itoa(p) + "\n"
+			}
+			b, err := exec.Command(SandboxExec, args...).Output()
+			if ee, ok := err.(*exec.ExitError); err != nil && (!ok || ee.ExitCode() != 1) {
+				t.Fatal(err)
+			}
+			if got := string(b); got != strings.Repeat(want, 3) {
+				t.Errorf("proxy %d, order %v: refused %q", proxy, d, strings.Fields(got))
+			}
+		}
 	}
 }
