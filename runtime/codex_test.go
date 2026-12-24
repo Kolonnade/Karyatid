@@ -565,3 +565,81 @@ func TestCodexThreadSettingsUnconfined(t *testing.T) {
 		t.Errorf("no system prompt, no developerInstructions: %s", p)
 	}
 }
+
+// Codex refuses to interrupt a turn it has only just started: Interrupt asks
+// again until it is accepted.
+func TestCodexInterruptAtOnce(t *testing.T) {
+	refusals := 3
+	c, s, ev := startFake(t, Spec{}, scripted("th", func(s *fakeAppServer, m rpcIn) {
+		switch m.Method {
+		case "turn/start":
+			s.result(m.ID, map[string]any{"turn": map[string]any{"id": "turn-a", "status": "inProgress"}})
+		case "turn/interrupt":
+			if refusals > 0 {
+				refusals--
+				s.send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32600, "message": "no active turn to interrupt"}})
+				return
+			}
+			s.result(m.ID, map[string]any{})
+			s.send(note("turn/completed", map[string]any{"threadId": "th", "turn": map[string]any{"id": "turn-a", "status": "interrupted"}}))
+		}
+	}))
+	codexSend(t, c, "a", "go")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Interrupt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if e := ev.wait(t, turnEnd("a")); e.Status != StatusInterrupted {
+		t.Errorf("turn ended %s", e.Status)
+	}
+	if n := len(s.requestsFor("turn/interrupt")); n != 4 {
+		t.Errorf("%d turn/interrupt, want 4", n)
+	}
+}
+
+// A turn that ends while Interrupt is being refused needs no interrupting,
+// and the turn after it is left alone.
+func TestCodexInterruptTurnEnds(t *testing.T) {
+	c, _, ev := startFake(t, Spec{}, scripted("th", func(s *fakeAppServer, m rpcIn) {
+		switch m.Method {
+		case "turn/start":
+			s.result(m.ID, map[string]any{"turn": map[string]any{"id": "turn-a", "status": "inProgress"}})
+		case "turn/interrupt":
+			s.send(note("turn/completed", map[string]any{"threadId": "th", "turn": map[string]any{"id": "turn-a", "status": "completed"}}))
+			s.send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32600, "message": "no active turn to interrupt"}})
+		}
+	}))
+	codexSend(t, c, "a", "go")
+	if err := c.Interrupt(context.Background()); err != nil {
+		t.Error(err)
+	}
+	if e := ev.wait(t, turnEnd("a")); e.Status != StatusCompleted {
+		t.Errorf("turn ended %s", e.Status)
+	}
+}
+
+// A Codex that keeps refusing is an error, not an endless wait.
+func TestCodexInterruptRefused(t *testing.T) {
+	c, s, _ := startFake(t, Spec{}, scripted("th", func(s *fakeAppServer, m rpcIn) {
+		switch m.Method {
+		case "turn/start":
+			s.result(m.ID, map[string]any{"turn": map[string]any{"id": "turn-a", "status": "inProgress"}})
+		case "turn/interrupt":
+			s.send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32600, "message": "no active turn to interrupt"}})
+		}
+	}))
+	defer s.out.Close() // the turn never ends by itself
+	codexSend(t, c, "a", "go")
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := c.Interrupt(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("with a deadline: %v", err)
+	}
+	old := codexInterruptWait
+	codexInterruptWait = 100 * time.Millisecond
+	defer func() { codexInterruptWait = old }()
+	if err := c.Interrupt(context.Background()); err == nil || !strings.Contains(err.Error(), "no active turn") {
+		t.Errorf("without a deadline: %v", err)
+	}
+}

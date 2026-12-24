@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -778,6 +779,9 @@ func (c *codex) begin(ctx context.Context, t Turn) (Delivery, error) {
 	return Started, nil
 }
 
+// codexInterruptWait is how long Interrupt repeats a request Codex refuses.
+var codexInterruptWait = 10 * time.Second
+
 func (c *codex) Interrupt(ctx context.Context) error {
 	if err := c.ready(); err != nil {
 		return err
@@ -788,16 +792,38 @@ func (c *codex) Interrupt(ctx context.Context) error {
 	}
 	c.turns.DropWaiting(StatusInterrupted, "")
 	c.mu.Lock()
-	thread, cur := c.thread, c.cur
 	c.interrupting = true
 	c.mu.Unlock()
-	if _, err := c.call(ctx, "turn/interrupt", map[string]any{"threadId": thread, "turnId": cur}, nil); err != nil {
+	// Codex answers turn/start a little before it lets the turn be
+	// interrupted, and refuses until then: ask again while the turn runs.
+	limit := time.NewTimer(codexInterruptWait)
+	defer limit.Stop()
+	for {
+		c.mu.Lock()
+		thread, cur := c.thread, c.cur
+		c.mu.Unlock()
+		// Asked after cur was read, so that cur is not a later turn's.
 		if c.turns.Running() != running {
 			return nil // it ended meanwhile
 		}
-		return fmt.Errorf("codex turn/interrupt: %w", err)
+		err := errors.New("the turn has not started yet")
+		if cur != "" {
+			_, err = c.call(ctx, "turn/interrupt", map[string]any{"threadId": thread, "turnId": cur}, nil)
+			if err == nil || c.turns.Running() != running {
+				return nil
+			}
+			if re := (*rpcError)(nil); !errors.As(err, &re) {
+				return fmt.Errorf("codex turn/interrupt: %w", err)
+			}
+		}
+		select {
+		case <-time.After(25 * time.Millisecond):
+		case <-limit.C:
+			return fmt.Errorf("codex turn/interrupt: %w", err)
+		case <-ctx.Done():
+			return fmt.Errorf("codex turn/interrupt: %w (%v)", ctx.Err(), err)
+		}
 	}
-	return nil
 }
 
 func (c *codex) Compact(ctx context.Context) error {
