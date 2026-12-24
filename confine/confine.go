@@ -203,7 +203,7 @@ func (s *Sandbox) Confine(cmd *Command) (*Command, func(), error) {
 		if logf == nil {
 			logf = func(string, ...any) {}
 		}
-		p := &Proxy{Allow: s.Hosts, Logf: logf, Narrow: s.Narrow, NarrowAllow: s.NarrowHosts, Ask: s.Ask}
+		p := &Proxy{Allow: s.Hosts, Logf: logf, Narrow: s.Narrow, NarrowAllow: s.NarrowHosts, Ask: s.Ask, Ports: j.Ports, DenyPorts: j.DenyPorts}
 		if err := p.Start(); err != nil {
 			return nil, nil, fmt.Errorf("sandbox proxy: %w", err)
 		}

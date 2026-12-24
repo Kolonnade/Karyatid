@@ -3,6 +3,7 @@ package confine
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -21,7 +22,9 @@ import (
 // It decides by host name only. It doesn't look at the addresses a name
 // resolves to, at the port, or inside TLS, and it always allows this machine
 // (localhost, 127.0.0.1, ::1): a confined process reaches that without the
-// proxy too. So allow only names whose DNS you trust.
+// proxy too. So allow only names whose DNS you trust. The exception are the
+// ports of this machine that the sandbox closes (Ports, DenyPorts): the proxy
+// refuses those by whatever name or address they are reached.
 //
 // It asks for no password: it listens on a run port, which the sandbox of
 // every other run refuses.
@@ -65,6 +68,13 @@ type Proxy struct {
 	// Ask is called from several goroutines at once, one per connection.
 	Ask func(ctx context.Context, host string) bool
 
+	// Ports are the run ports (ListenRun) of this machine that the run may
+	// reach. The proxy refuses all others, as they serve other runs.
+	// DenyPorts are more ports of this machine that it refuses, whatever
+	// Ports says. Sandbox.Confine sets both to what its sandbox closes.
+	Ports     []int
+	DenyPorts []int
+
 	// timeout is the time a client gets for its request; 0 means 30 seconds.
 	timeout time.Duration
 	// ctx ends when the proxy is closed.
@@ -74,6 +84,7 @@ type Proxy struct {
 	ln      net.Listener
 	mu      sync.Mutex
 	blocked map[string]bool
+	closed  map[string]bool // refused ports that Logf was told about
 	wg      sync.WaitGroup
 }
 
@@ -84,7 +95,7 @@ func (p *Proxy) Start() error {
 		return err
 	}
 	p.ln = ln
-	p.blocked = map[string]bool{}
+	p.blocked, p.closed = map[string]bool{}, map[string]bool{}
 	p.ctx, p.stop = context.WithCancel(context.Background())
 	p.wg.Add(1)
 	go func() {
@@ -198,7 +209,11 @@ func (p *Proxy) serve(c net.Conn) {
 		return
 	}
 	if req.Method == http.MethodConnect {
-		up, err := net.DialTimeout("tcp", req.Host, 15*time.Second)
+		up, err := p.dialer().Dial("tcp", req.Host)
+		if errors.Is(err, errClosedPort) {
+			p.refusePort(c, req.Host)
+			return
+		}
 		if err != nil {
 			_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
 			return
@@ -225,7 +240,13 @@ func (p *Proxy) serve(c net.Conn) {
 	req.Header.Del("Proxy-Authorization")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	resp, err := http.DefaultTransport.RoundTrip(req.WithContext(ctx))
+	// Its own transport, without connections that something else opened.
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: p.dialer().DialContext, DisableKeepAlives: true}
+	resp, err := tr.RoundTrip(req.WithContext(ctx))
+	if errors.Is(err, errClosedPort) {
+		p.refusePort(c, req.URL.Host)
+		return
+	}
 	if err != nil {
 		_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
 		return

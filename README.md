@@ -32,8 +32,8 @@ Know the limits of the confinement before you rely on it:
 - **Runs share your build caches** (`confine.Toolchains`): a run could change a cached package that your next build uses.
 - **Windows has no outer sandbox.** `confine.OuterSandbox` returns an error. The code compiles there but has not been run.
 - **Other processes' environments are readable on macOS.** Seatbelt can't stop a run from reading the environment of the same user's other programs, so don't give those long-lived keys that way, or run agents as a user of their own.
-- **A service for one run listens on a run port** (`confine.ListenRun`, named in `Sandbox.Ports`): under Seatbelt other runs can't reach it. Any other port of this machine is open to every run. Close one with `Jail.DenyPorts`, such as a database that asks for no password (Seatbelt only).
-- **The proxy decides by host name,** not by the address it resolves to or the port, and always allows localhost. Narrowing the list applies to new connections only.
+- **A service for one run listens on a run port** (`confine.ListenRun`, named in `Sandbox.Ports`): under Seatbelt other runs can't reach it. Any other port of this machine is open to every run. Close one with `Jail.DenyPorts`, such as a database that asks for no password (Seatbelt only). The proxy refuses the same ports.
+- **The proxy decides by host name,** not by the address it resolves to or the port, and always allows localhost, except the ports that are closed to the run. Narrowing the list applies to new connections only.
 - **`Sandbox.Ask` approves one connection to a host,** on any port and whatever address the name resolves to. It isn't asked about malformed hosts, addresses that aren't public, or anything outside `NarrowHosts` once the run is narrowed: those stay refused. It is called for every connection, also several at once, so your app remembers the answers.
 - **Seatbelt can't be nested.** Under the outer sandbox the CLI's own is turned off (`Spec.Outer`). Set `Outer` only together with `Confine`; alone, it leaves the CLI unconfined.
 - **Redaction is a last line of defense,** not a guarantee.
