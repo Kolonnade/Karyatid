@@ -29,7 +29,8 @@ type Proxy struct {
 	// Allow are host names; "*.example.com" matches subdomains, "*" any
 	// host.
 	Allow []string
-	// Logf, when set, is told once about each refused host.
+	// Logf, when set, is told once about each refused host. With Ask set it is
+	// told about every refused connection, as each one is a new decision.
 	Logf func(format string, args ...any)
 	// Narrow, once it reports true, limits the proxy to NarrowAllow. Use it
 	// to cut a run that has read untrusted content down to its model
@@ -37,6 +38,38 @@ type Proxy struct {
 	// each new connection; a tunnel that is already open stays open.
 	Narrow      func() bool
 	NarrowAllow []string
+	// Ask, when set, is asked about each new connection, CONNECT or plain
+	// HTTP, to a host that is not in Allow, so that a person can decide. The
+	// connection waits for as long as that takes. True lets this one
+	// connection through, false refuses it; the next one is asked about
+	// again, so remember answers yourself. Without Ask such a connection is
+	// refused at once.
+	//
+	// host is in lower case and without a trailing dot, or an IP address. The
+	// answer covers the host only, not the port or the addresses it resolves
+	// to, which the proxy doesn't check.
+	//
+	// ctx ends when the client disconnects, or closes its sending side, and
+	// when the proxy is closed. The connection is then refused without
+	// waiting for Ask, whose answer no longer counts, so return soon after.
+	// (A client that has already sent more than 1 MiB is no longer watched
+	// for leaving.)
+	//
+	// Ask decides about nothing but the missing entry in Allow. These are
+	// refused without asking: any host outside NarrowAllow while Narrow
+	// reports true, also when that begins during the wait; a malformed host
+	// or port; an address that is not public (loopback, private, link-local,
+	// multicast); a name under .localhost; and a request that is neither
+	// CONNECT nor plain HTTP.
+	//
+	// Ask is called from several goroutines at once, one per connection.
+	Ask func(ctx context.Context, host string) bool
+
+	// timeout is the time a client gets for its request; 0 means 30 seconds.
+	timeout time.Duration
+	// ctx ends when the proxy is closed.
+	ctx  context.Context
+	stop context.CancelFunc
 
 	ln      net.Listener
 	mu      sync.Mutex
@@ -52,6 +85,7 @@ func (p *Proxy) Start() error {
 	}
 	p.ln = ln
 	p.blocked = map[string]bool{}
+	p.ctx, p.stop = context.WithCancel(context.Background())
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
@@ -73,11 +107,13 @@ func (p *Proxy) Port() int { return p.ln.Addr().(*net.TCPAddr).Port }
 // URL is the proxy URL for HTTPS_PROXY.
 func (p *Proxy) URL() string { return "http://" + p.ln.Addr().String() }
 
-// Close stops listening. Open tunnels end when either side closes them, as
-// they do when the confined process exits.
+// Close stops listening and refuses the connections that wait for Ask. Open
+// tunnels end when either side closes them, as they do when the confined
+// process exits.
 func (p *Proxy) Close() {
 	if p.ln != nil {
 		p.ln.Close()
+		p.stop()
 	}
 }
 
@@ -94,12 +130,12 @@ func (p *Proxy) Blocked() []string {
 
 // Allowed reports whether host may be reached.
 func (p *Proxy) Allowed(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	host = normalHost(host)
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 		return true
 	}
 	allow := p.Allow
-	if p.Narrow != nil && p.Narrow() {
+	if p.narrowed() {
 		allow = p.NarrowAllow
 	}
 	for _, a := range allow {
@@ -114,20 +150,40 @@ func (p *Proxy) Allowed(host string) bool {
 	return false
 }
 
+func (p *Proxy) narrowed() bool { return p.Narrow != nil && p.Narrow() }
+
+// normalHost is host as the allow list and Ask see it.
+func normalHost(host string) string { return strings.ToLower(strings.TrimSuffix(host, ".")) }
+
 func (p *Proxy) refuse(host string) {
 	p.mu.Lock()
 	first := !p.blocked[host]
 	p.blocked[host] = true
 	p.mu.Unlock()
-	if first && p.Logf != nil {
+	if (first || p.Ask != nil) && p.Logf != nil {
 		p.Logf("blocked network access to %s (not on the run's allow list)", host)
 	}
 }
 
+// limit gives the client its time for the next step, from now.
+func (p *Proxy) limit(c net.Conn) {
+	d := p.timeout
+	if d == 0 {
+		d = 30 * time.Second
+	}
+	_ = c.SetDeadline(time.Now().Add(d))
+}
+
 func (p *Proxy) serve(c net.Conn) {
 	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
-	br := bufio.NewReader(c)
+	p.limit(c)
+	var in io.Reader = c
+	var early *earlyReader
+	if p.Ask != nil {
+		early = &earlyReader{c: c}
+		in = early
+	}
+	br := bufio.NewReader(in)
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
@@ -136,7 +192,7 @@ func (p *Proxy) serve(c net.Conn) {
 	if req.Method == http.MethodConnect {
 		host, _, _ = net.SplitHostPort(req.Host)
 	}
-	if !p.Allowed(host) {
+	if !p.Allowed(host) && !p.approved(early, req, host) {
 		p.refuse(host)
 		_, _ = io.WriteString(c, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nblocked by the sandbox proxy: "+host+" is not on this run's allow list\n")
 		return

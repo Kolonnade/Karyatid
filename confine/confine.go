@@ -24,6 +24,7 @@
 package confine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -127,13 +128,18 @@ type Sandbox struct {
 	Hosts       []string
 	Narrow      func() bool `json:"-"`
 	NarrowHosts []string
+	// Ask, when set, decides about each new connection to a host that is
+	// not in Hosts (see Proxy.Ask), and Logf then gets every refusal. It is
+	// never called without the proxy: under bubblewrap, or when Hosts
+	// contains "*".
+	Ask func(ctx context.Context, host string) bool `json:"-"`
 	// Ports are the run ports (ListenRun) of the services made for this
 	// process, such as its MCP server; the proxy's is added by Confine.
 	Ports []int
 	// Environ is the calling process's own, unscrubbed environment, for the
 	// cross-session socket paths to close (SessionSocketPaths).
 	Environ []string
-	// Logf, when set, gets the proxy's refusals.
+	// Logf, when set, gets the proxy's refusals (see Proxy.Logf).
 	Logf func(format string, args ...any) `json:"-"`
 	// Prebuilt, when set, is the whole file policy; the path and glob fields
 	// above are then not used.
@@ -197,7 +203,7 @@ func (s *Sandbox) Confine(cmd *Command) (*Command, func(), error) {
 		if logf == nil {
 			logf = func(string, ...any) {}
 		}
-		p := &Proxy{Allow: s.Hosts, Logf: logf, Narrow: s.Narrow, NarrowAllow: s.NarrowHosts}
+		p := &Proxy{Allow: s.Hosts, Logf: logf, Narrow: s.Narrow, NarrowAllow: s.NarrowHosts, Ask: s.Ask}
 		if err := p.Start(); err != nil {
 			return nil, nil, fmt.Errorf("sandbox proxy: %w", err)
 		}

@@ -13,7 +13,7 @@ Like [Portiko](https://github.com/Kolonnade/Portiko) and [Poikile](https://githu
 - **Run.** Start a long-lived agent, send it turns, follow its steps, interrupt it, compact it, resume it later. Claude Code, Codex and OpenCode behave the same behind one `Runtime` interface, and one conformance scenario holds all three to it.
 - **Run once.** Build the command line for a single `claude -p`, `codex exec` or `opencode run` with the same rights, and parse what it printed.
 - **Confine.** Wrap the process in Seatbelt (macOS) or bubblewrap (Linux): the home folder is closed except for what the CLI needs, and your deny list holds for shell commands too, not only for the CLI's own file tools.
-- **Limit the network.** On macOS, let the agent reach only the hosts you list, through a local proxy.
+- **Limit the network.** On macOS, let the agent reach only the hosts you list, through a local proxy. Set `Sandbox.Ask` to have a person decide about any other host while the connection waits.
 - **Scrub.** Start the CLI with a known set of environment variables instead of everything your service has.
 - **Show progress.** Turn tool calls into short lines ("Reading main.go") without file contents, command output, denied paths or recognised secrets.
 - **Connect.** Give the agent your app's MCP server and no other; the bearer travels in a private file or a variable, never in the command line.
@@ -34,6 +34,7 @@ Know the limits of the confinement before you rely on it:
 - **Other processes' environments are readable on macOS.** Seatbelt can't stop a run from reading the environment of the same user's other programs, so don't give those long-lived keys that way, or run agents as a user of their own.
 - **A service for one run listens on a run port** (`confine.ListenRun`, named in `Sandbox.Ports`): under Seatbelt other runs can't reach it. Any other port of this machine is open to every run. Close one with `Jail.DenyPorts`, such as a database that asks for no password (Seatbelt only).
 - **The proxy decides by host name,** not by the address it resolves to or the port, and always allows localhost. Narrowing the list applies to new connections only.
+- **`Sandbox.Ask` approves one connection to a host,** on any port and whatever address the name resolves to. It isn't asked about malformed hosts, addresses that aren't public, or anything outside `NarrowHosts` once the run is narrowed: those stay refused. It is called for every connection, also several at once, so your app remembers the answers.
 - **Seatbelt can't be nested.** Under the outer sandbox the CLI's own is turned off (`Spec.Outer`). Set `Outer` only together with `Confine`; alone, it leaves the CLI unconfined.
 - **Redaction is a last line of defense,** not a guarantee.
 
