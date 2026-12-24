@@ -131,7 +131,7 @@ type Sandbox struct {
 	// Ask, when set, decides about each new connection to a host that is
 	// not in Hosts (see Proxy.Ask), and Logf then gets every refusal. It is
 	// never called without the proxy: under bubblewrap, or when Hosts
-	// contains "*".
+	// contains "*". CloseAsked closes the connections it let through.
 	Ask func(ctx context.Context, host string) bool `json:"-"`
 	// Ports are the run ports (ListenRun) of the services made for this
 	// process, such as its MCP server; the proxy's is added by Confine.
@@ -144,6 +144,8 @@ type Sandbox struct {
 	// Prebuilt, when set, is the whole file policy; the path and glob fields
 	// above are then not used.
 	Prebuilt *Jail `json:"jail,omitempty"`
+
+	proxies []*Proxy // for CloseAsked; proxiesMu guards it
 }
 
 // Jail is the file policy Confine applies, without the proxy's port.
@@ -207,6 +209,7 @@ func (s *Sandbox) Confine(cmd *Command) (*Command, func(), error) {
 		if err := p.Start(); err != nil {
 			return nil, nil, fmt.Errorf("sandbox proxy: %w", err)
 		}
+		s.addProxy(p)
 		j.ProxyPort = p.Port()
 		in.Env = append(in.Env, ProxyEnv(p.URL())...)
 		cleanup = p.Close

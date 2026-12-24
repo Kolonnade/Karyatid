@@ -52,8 +52,8 @@ type Proxy struct {
 	// answer covers the host only, not the port or the addresses it resolves
 	// to, which the proxy doesn't check.
 	//
-	// ctx ends when the client disconnects, or closes its sending side, and
-	// when the proxy is closed. The connection is then refused without
+	// ctx ends when the client disconnects, or closes its sending side, when
+	// the proxy is closed, and with CloseAsked. The connection is then refused without
 	// waiting for Ask, whose answer no longer counts, so return soon after.
 	// (A client that has already sent more than 1 MiB is no longer watched
 	// for leaving.)
@@ -65,7 +65,9 @@ type Proxy struct {
 	// multicast); a name under .localhost; and a request that is neither
 	// CONNECT nor plain HTTP.
 	//
-	// Ask is called from several goroutines at once, one per connection.
+	// Ask is called from several goroutines at once, one per connection. A
+	// connection it let through stays open until either side closes it, or
+	// until CloseAsked.
 	Ask func(ctx context.Context, host string) bool
 
 	// Ports are the run ports (ListenRun) of this machine that the run may
@@ -83,6 +85,7 @@ type Proxy struct {
 
 	ln      net.Listener
 	mu      sync.Mutex
+	asked   *asked
 	blocked map[string]bool
 	closed  map[string]bool // refused ports that Logf was told about
 	wg      sync.WaitGroup
@@ -95,6 +98,9 @@ func (p *Proxy) Start() error {
 		return err
 	}
 	p.ln = ln
+	p.mu.Lock()
+	p.asked = newAsked()
+	p.mu.Unlock()
 	p.blocked, p.closed = map[string]bool{}, map[string]bool{}
 	p.ctx, p.stop = context.WithCancel(context.Background())
 	p.wg.Add(1)
@@ -203,13 +209,29 @@ func (p *Proxy) serve(c net.Conn) {
 	if req.Method == http.MethodConnect {
 		host, _, _ = net.SplitHostPort(req.Host)
 	}
-	if !p.Allowed(host) && !p.approved(early, req, host) {
-		p.refuse(host)
-		_, _ = io.WriteString(c, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nblocked by the sandbox proxy: "+host+" is not on this run's allow list\n")
-		return
+	// What CloseAsked ends; a connection to a listed host has no part in it.
+	run, dial := context.Background(), p.dialer().DialContext
+	if !p.Allowed(host) {
+		a := p.approved(early, req, host)
+		if a == nil {
+			p.refuse(host)
+			_, _ = io.WriteString(c, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nblocked by the sandbox proxy: "+host+" is not on this run's allow list\n")
+			return
+		}
+		defer p.drop(a, c)
+		run, dial = a.ctx, func(ctx context.Context, network, addr string) (net.Conn, error) {
+			up, err := p.dialer().DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if !p.keep(a, up) {
+				return nil, net.ErrClosed
+			}
+			return &hostConn{up.(*net.TCPConn), p, a}, nil
+		}
 	}
 	if req.Method == http.MethodConnect {
-		up, err := p.dialer().Dial("tcp", req.Host)
+		up, err := dial(run, "tcp", req.Host)
 		if errors.Is(err, errClosedPort) {
 			p.refusePort(c, req.Host)
 			return
@@ -238,10 +260,10 @@ func (p *Proxy) serve(c net.Conn) {
 	req.RequestURI = ""
 	req.Header.Del("Proxy-Connection")
 	req.Header.Del("Proxy-Authorization")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(run, 10*time.Minute)
 	defer cancel()
 	// Its own transport, without connections that something else opened.
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: p.dialer().DialContext, DisableKeepAlives: true}
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: dial, DisableKeepAlives: true}
 	resp, err := tr.RoundTrip(req.WithContext(ctx))
 	if errors.Is(err, errClosedPort) {
 		p.refusePort(c, req.URL.Host)
@@ -258,7 +280,7 @@ func (p *Proxy) serve(c net.Conn) {
 }
 
 func closeWrite(c net.Conn) {
-	if t, ok := c.(*net.TCPConn); ok {
+	if t, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = t.CloseWrite()
 	}
 }

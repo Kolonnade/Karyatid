@@ -17,13 +17,17 @@ import (
 const maxEarly = 1 << 20
 
 // approved asks Ask about a request to a host that is not on the allow list.
-// The connection's deadline is off while it waits and starts again after.
-func (p *Proxy) approved(in *earlyReader, req *http.Request, host string) bool {
+// The connection's deadline is off while it waits and starts again after. The
+// result is nil when the request is refused; otherwise it holds the client's
+// connection, and the one to the host belongs in it too.
+func (p *Proxy) approved(in *earlyReader, req *http.Request, host string) *asked {
 	if p.Ask == nil || p.ctx.Err() != nil || !askable(req, host) || p.narrowed() {
-		return false
+		return nil
 	}
-	ctx, cancel := context.WithCancel(p.ctx)
+	a := p.current()
+	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
+	defer context.AfterFunc(p.ctx, cancel)()
 	_ = in.c.SetDeadline(time.Time{})
 	watched := make(chan struct{})
 	go func() {
@@ -43,7 +47,10 @@ func (p *Proxy) approved(in *earlyReader, req *http.Request, host string) bool {
 	_ = in.c.SetReadDeadline(time.Unix(1, 0))
 	<-watched
 	p.limit(in.c)
-	return ok && ctx.Err() == nil && !p.narrowed()
+	if !ok || ctx.Err() != nil || p.ctx.Err() != nil || p.narrowed() || !p.keep(a, in.c) {
+		return nil
+	}
+	return a
 }
 
 // earlyReader reads from a client's connection, starting with what the client
