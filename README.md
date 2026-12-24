@@ -27,7 +27,9 @@ It doesn't install the CLIs or sign them in: it runs the ones on the machine, wi
 
 Know the limits of the confinement before you rely on it:
 
-- **Linux has no host filtering.** There, bubblewrap applies the file policy only. It also masks only denied files that exist when the agent starts, within scan limits. The OpenCode tests have run in it on Debian 13; Claude Code and Codex have not.
+- **Linux has no host filtering.** There, bubblewrap applies the file policy only. It also masks only denied files that exist when the agent starts, within scan limits. The OpenCode tests have run in it on Debian 13; Claude Code and Codex have not. Write-protected files are read-only there only if they exist when the run starts.
+- **A run can't change its CLI's settings,** hooks, plugins or the CLI itself (`confine.OwnerConfig`), so updates and settings are for the owner's own sessions. On Linux the missing settings files and folders are made, empty.
+- **Runs share your build caches** (`confine.Toolchains`): a run could change a cached package that your next build uses.
 - **Windows has no outer sandbox.** `confine.OuterSandbox` returns an error. The code compiles there but has not been run.
 - **Other processes' environments are readable on macOS.** Seatbelt can't stop a run from reading the environment of the same user's other programs, so don't give those long-lived keys that way, or run agents as a user of their own.
 - **A service for one run listens on a run port** (`confine.ListenRun`, named in `Sandbox.Ports`): under Seatbelt other runs can't reach it. Any other port of this machine is open to every run. Close one with `Jail.DenyPorts`, such as a database that asks for no password (Seatbelt only).

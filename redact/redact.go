@@ -33,16 +33,40 @@ var secretPatterns = []secretPattern{
 	{kind: "Anthropic key", re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},
 	{kind: "OpenAI key", re: regexp.MustCompile(`\bsk-(proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}`)},
 	{kind: "OpenRouter key", re: regexp.MustCompile(`\bsk-or-v1-[A-Za-z0-9]{20,}`)},
-	{kind: "Slack token", re: regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
+	{kind: "Slack token", re: regexp.MustCompile(`\b(?:xox[abeprs]|xapp)[-.][A-Za-z0-9.-]{10,}`)},
 	{kind: "Google API key", re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)},
-	{kind: "Stripe key", re: regexp.MustCompile(`\b[rs]k_live_[0-9A-Za-z]{20,}\b`)},
+	{kind: "Stripe key", re: regexp.MustCompile(`\b(?:[rs]k_(?:live|test)|whsec)_[0-9A-Za-z+/=]{20,}`)},
+	{kind: "GitLab token", re: regexp.MustCompile(`\bgl(?:pat|dt|rt|cbt|ptt|ft|soat)-[A-Za-z0-9_.-]{20,}`)},
+	{kind: "npm token", re: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
+	{kind: "PyPI token", re: regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{40,}`)},
+	{kind: "Hugging Face token", re: regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}\b`)},
+	{kind: "DigitalOcean token", re: regexp.MustCompile(`\bdo[opr]_v1_[a-f0-9]{64}\b`)},
+	{kind: "SendGrid key", re: regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}`)},
+	{kind: "Tailscale key", re: regexp.MustCompile(`\btskey-[a-z]+-[A-Za-z0-9-]{16,}`)},
+	{kind: "Google OAuth secret", re: regexp.MustCompile(`\b(?:GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,})`)},
+	{kind: "age key", re: regexp.MustCompile(`\bAGE-SECRET-KEY-1[0-9A-Z]{50,}\b`)},
+	// Authorization: Bearer value, in a header, a log or a command.
+	{kind: "authorization header", group: 2, minEntropy: 3.0, re: regexp.MustCompile(
+		`(?i)\b(bearer\s+|authorization\\?["']?\s*[:=]\s*\\?["']?basic\s+)([A-Za-z0-9._~+/=-]{16,})`)},
+	// scheme://user:password@host.
+	{kind: "password in a URL", group: 2, re: regexp.MustCompile(
+		`(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@"'<>]*:)([^\s/@"'<>]{3,})@`)},
 	{kind: "JWT", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
 	// .env style: NAME=value where the name says it is a secret.
 	{kind: "secret assignment", group: 3, minEntropy: 3.0, re: regexp.MustCompile(
 		`(?im)^(\s*(?:export\s+)?)([A-Z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS?|AUTH)[A-Z0-9_.-]*\s*[=:]\s*["']?)([^\s"'#]{8,})`)},
+	// The same in the middle of a line: env DB_PASSWORD=value, --api-key=value,
+	// "\nDB_PASSWORD=value" in a string.
+	{kind: "secret assignment", group: 2, minEntropy: 3.0, re: regexp.MustCompile(
+		`((?:[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)|--[a-z0-9-]*(?:key|token|secret|password))(?:=|\s+=\s+)\\?["']?)([^\s"'#\\&;]{8,})`)},
+	// DB_PASSWORD="a value with spaces".
+	{kind: "secret assignment", group: 2, minEntropy: 3.0, re: regexp.MustCompile(
+		`(\b[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET)=")([^"\\\n$]{8,})"`)},
+	{kind: "secret option", group: 2, minEntropy: 3.5, re: regexp.MustCompile(
+		`(--[a-z0-9-]*(?:api-key|token|secret|password)\s+["']?)([^\s"'\\-][^\s"'\\]{11,})`)},
 	// JSON or YAML style: "api_key": "value".
 	{kind: "secret field", group: 2, minEntropy: 3.0, re: regexp.MustCompile(
-		`(?i)("?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credentials?)"?\s*:\s*"?)([^\s"',}]{8,})`)},
+		`(?i)("?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credentials?)\\?"?\s*:\s*\\?"?)([^\s"',}\\]{8,})`)},
 	// Any UPPER_CASE=value whose value is long and random.
 	{kind: "high-entropy assignment", group: 3, minEntropy: 4.2, re: regexp.MustCompile(
 		`(?m)^(\s*(?:export\s+)?)([A-Z][A-Z0-9_]{2,}\s*=\s*["']?)([A-Za-z0-9+/=_-]{24,})`)},

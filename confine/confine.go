@@ -79,6 +79,8 @@ func newJail(rt, home, codexHome, work, scratch, stateDir string, deny, allow, p
 		}
 	}
 	j.NoWrite = DenyPatterns(work, home, append(WriteProtected(), protect...))
+	j.ownerDirs, j.ownerFiles = OwnerConfig(rt, home, codexHome)
+	j.ReadOnly = slices.Concat(j.ownerDirs, j.ownerFiles)
 	return j
 }
 

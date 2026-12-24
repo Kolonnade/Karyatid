@@ -31,6 +31,24 @@ func Dir(home string, env []string) string {
 // user's own global instructions, which are not the agent's.
 var skip = []string{"AGENTS.md", "AGENTS.override.md"}
 
+// OwnerFiles and OwnerDirs are the names in a CODEX_HOME that tell Codex what
+// to run and follow: settings, hooks, instructions, plugins, programs. A run
+// must not change the user's, so confine keeps them read-only and a mirror
+// never copies one back.
+func OwnerFiles() []string {
+	return []string{"config.toml", "hooks.json", "AGENTS.md", "AGENTS.override.md"}
+}
+
+// OwnerDirs are the folders among them (see OwnerFiles).
+func OwnerDirs() []string {
+	return []string{"computer-use", "packages", "plugins", "prompts", "rules", "skills"}
+}
+
+func ownerName(n string) bool {
+	eq := func(o string) bool { return strings.EqualFold(o, n) }
+	return slices.ContainsFunc(OwnerFiles(), eq) || slices.ContainsFunc(OwnerDirs(), eq)
+}
+
 // Mirror is a folder of symlinks to everything in the user's CODEX_HOME but
 // its global AGENTS.md. Codex, run with CODEX_HOME set to Dir, keeps its login,
 // settings, sessions and caches, and files the caller writes for a run (a Codex
@@ -79,18 +97,21 @@ func (m Mirror) Link() error {
 		if fi, err := os.Lstat(link); err == nil && fi.Mode()&os.ModeSymlink == 0 {
 			// Codex replaced a link with a file (an atomic rewrite, e.g. a
 			// refreshed auth.json): copy it back to the user's home.
-			syncBack(link, target)
+			if !ownerName(n) {
+				syncBack(link, target)
+			}
 		}
 		os.RemoveAll(link)
 		if err := os.Symlink(target, link); err != nil {
 			return err
 		}
 	}
-	// Drop links to entries that are gone, and any skipped file.
+	// Drop links to entries that are gone, any skipped file, and settings a
+	// run made that the user has none of.
 	cur, _ := os.ReadDir(dir)
 	for _, e := range cur {
-		if !want[e.Name()] && e.Type()&os.ModeSymlink != 0 || slices.Contains(skip, e.Name()) {
-			os.Remove(filepath.Join(dir, e.Name()))
+		if !want[e.Name()] && (e.Type()&os.ModeSymlink != 0 || ownerName(e.Name())) || slices.Contains(skip, e.Name()) {
+			os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
 	return nil

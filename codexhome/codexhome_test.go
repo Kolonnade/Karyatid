@@ -105,3 +105,43 @@ func TestDir(t *testing.T) {
 		}
 	}
 }
+
+// What a run wrote over the user's settings, hooks or instructions, or added
+// to them, stays out of the user's folder and out of the next run's; its
+// refreshed sign-in is kept.
+func TestMirrorKeepsOwnerSettings(t *testing.T) {
+	real, dir := t.TempDir(), filepath.Join(t.TempDir(), "mirror")
+	write := func(p, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		later := time.Now().Add(time.Minute)
+		os.Chtimes(p, later, later)
+	}
+	write(filepath.Join(real, "config.toml"), "owner")
+	write(filepath.Join(real, "auth.json"), "old")
+	m := Mirror{Real: real, Dir: dir}
+	if err := m.Link(); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"config.toml", "auth.json", "hooks.json", "skills/x/SKILL.md"} {
+		os.Remove(filepath.Join(dir, n))
+		write(filepath.Join(dir, n), "run")
+		later := time.Now().Add(time.Hour)
+		os.Chtimes(filepath.Join(dir, n), later, later)
+	}
+	if err := m.Relink(); err != nil {
+		t.Fatal(err)
+	}
+	for n, want := range map[string]string{"config.toml": "owner", "auth.json": "run", "hooks.json": "", "skills/x/SKILL.md": ""} {
+		for _, d := range []string{real, dir} {
+			if b, _ := os.ReadFile(filepath.Join(d, n)); string(b) != want {
+				t.Errorf("%s in %s: %q, want %q", n, d, b, want)
+			}
+		}
+	}
+}

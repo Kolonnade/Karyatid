@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Kolonnade/Karyatid/cli"
+	"github.com/Kolonnade/Karyatid/codexhome"
 )
 
 // SandboxExec is macOS's Seatbelt launcher.
@@ -108,6 +109,9 @@ type Jail struct {
 	// Frozen are absolute globs never writable, except their times: some
 	// tools touch the source's times when they clone an image. Seatbelt only.
 	Frozen []string
+	// ownerDirs and ownerFiles are the runtime's OwnerConfig, which is in
+	// ReadOnly too.
+	ownerDirs, ownerFiles []string
 }
 
 // SessionSocketDirs are where Claude Code keeps the Unix sockets its
@@ -248,6 +252,16 @@ func (j *Jail) Seatbelt() string {
 	for _, g := range j.Deny {
 		w(fmt.Sprintf(`(deny file-read* file-write* (regex #"%s"))`, globRegex(g)))
 	}
+	// The globs go by path, so a folder they look into keeps its name: or
+	// .git could be moved aside, changed there and moved back, and .ssh read
+	// under another name. A .git file (a linked worktree's) is no folder.
+	for _, d := range globFolders(j.Home, slices.Concat(j.NoWrite, j.Frozen, j.Deny)) {
+		for _, kind := range []string{"DIRECTORY", "SYMLINK"} {
+			for _, op := range []string{"file-write-unlink", "file-write-create"} {
+				w(fmt.Sprintf(`(deny %s (require-all (vnode-type %s) (regex #"%s$")))`, op, kind, strings.TrimSuffix(globRegex(d), "(/.*)?$")))
+			}
+		}
+	}
 	for _, g := range j.Allow {
 		w(fmt.Sprintf(`(allow file-read* file-write* (regex #"%s"))`, globRegex(g)))
 	}
@@ -271,6 +285,11 @@ func (j *Jail) Seatbelt() string {
 	}
 	for _, p := range withCanonical(j.Hide) {
 		w(fmt.Sprintf(`(deny file-read* file-write* (subpath "%s"))`, sbQuote(p)))
+	}
+	// Nor can a folder above one of these paths be moved aside, changed or
+	// read there and moved back.
+	for _, p := range j.above() {
+		w(fmt.Sprintf(`(deny file-write-unlink (literal "%s"))`, sbQuote(p)))
 	}
 	if j.ProxyPort > 0 {
 		w("(deny network-outbound)")
@@ -306,6 +325,24 @@ func (j *Jail) Seatbelt() string {
 		w(fmt.Sprintf(`(deny network-outbound (remote unix-socket (subpath "%s")))`, sbQuote(p)))
 	}
 	return b.String()
+}
+
+// above are the folders a run can write to that lead to a path it must not
+// change or see.
+func (j *Jail) above() []string {
+	var out []string
+	rw := withCanonical(j.RW)
+	for _, p := range withCanonical(slices.Concat(j.denyHome(), j.Checkouts, j.ReadOnly, j.Hide)) {
+		for d := filepath.Dir(p); d != filepath.Dir(d); d = filepath.Dir(d) {
+			if !slices.ContainsFunc(rw, func(r string) bool { return within(d, r) }) {
+				break
+			}
+			if !slices.Contains(out, d) {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
 }
 
 // Bwrap returns bubblewrap arguments for the same model: the system read
@@ -361,7 +398,8 @@ func (j *Jail) Bwrap(existingDenied []string) []string {
 		a = mask(a, p)
 	}
 	for _, p := range j.ReadOnly {
-		if exists(p) {
+		// One in the home folder that nothing opens stays closed.
+		if exists(p) && (!within(p, j.Home) || j.bound(p)) {
 			a = append(a, "--ro-bind", p, p)
 		}
 	}
@@ -455,6 +493,37 @@ func CLIState(rt, home, codexHome string) (rw, ro, roFiles, patterns []string) {
 	return
 }
 
+// OwnerConfig are the paths inside a CLI's state (CLIState) that a run may
+// read but not change: settings, hooks, plugins, instructions and the CLI's
+// own programs. The CLI follows them the next time its owner starts it,
+// outside any sandbox. dirs are folders, files single files; some may not
+// exist.
+func OwnerConfig(rt, home, codexHome string) (dirs, files []string) {
+	in := func(dir string, names ...string) (out []string) {
+		for _, n := range names {
+			out = append(out, filepath.Join(dir, n))
+		}
+		return out
+	}
+	switch rt {
+	case cli.Claude:
+		c := filepath.Join(home, ".claude")
+		dirs = append(in(c, "agents", "commands", "hooks", "output-styles", "plugins", "rules", "scripts", "skills", "workflows"),
+			filepath.Join(home, ".local/share/claude"), filepath.Join(home, ".config/claude"))
+		// ~/.claude.json names MCP servers. Claude Code runs without
+		// writing to it.
+		files = append(in(c, "settings.json", "settings.local.json", "CLAUDE.md"), filepath.Join(home, ".claude.json"))
+	case cli.Codex:
+		dirs = in(codexHome, codexhome.OwnerDirs()...)
+		files = in(codexHome, codexhome.OwnerFiles()...)
+	case cli.OpenCode:
+		c := filepath.Join(home, ".config/opencode")
+		dirs = in(c, "agent", "agents", "command", "commands", "mode", "modes", "plugin", "plugins", "skill", "skills", "tool", "tools")
+		files = in(c, "opencode.json", "opencode.jsonc", "config.json", "AGENTS.md")
+	}
+	return dirs, files
+}
+
 // Toolchains are home paths shell commands commonly need: Git settings,
 // language toolchains and installed tools (read only), and build caches
 // (read and write).
@@ -485,11 +554,28 @@ func (j *Jail) Wrap(mech string, cmd *Command) (*Command, error) {
 		if err != nil {
 			return nil, err
 		}
-		var denied []string
+		var denied, noWrite []string
 		for _, d := range j.denyRoots() {
 			denied = append(denied, j.notAllowed(ScanDenied(d, j.Deny, 8, 50000, 3*time.Second))...)
 		}
-		args := j.Bwrap(denied)
+		kept := slices.Concat(j.NoWrite, j.Frozen)
+		var roots []string
+		for i, g := range kept {
+			// A folder itself, not what is in it now: nothing can be added.
+			kept[i] = strings.TrimSuffix(g, "/**")
+			// Look in the folder before the first wildcard.
+			lit, _, _ := strings.Cut(g, "*")
+			if d := filepath.Dir(lit + "x"); j.bound(d) && !slices.Contains(roots, d) {
+				roots = append(roots, d)
+			}
+		}
+		for _, d := range roots {
+			noWrite = append(noWrite, j.notAllowed(ScanDenied(d, kept, 8, 50000, 3*time.Second))...)
+		}
+		j.makeOwnerConfig()
+		in := *j
+		in.ReadOnly = slices.Concat(noWrite, j.ReadOnly)
+		args := in.Bwrap(denied)
 		if cmd.Dir != "" {
 			args = append(args, "--chdir", cmd.Dir)
 		}
@@ -499,6 +585,34 @@ func (j *Jail) Wrap(mech string, cmd *Command) (*Command, error) {
 		return nil, fmt.Errorf("unknown outer sandbox %q", mech)
 	}
 	return &out, nil
+}
+
+// makeOwnerConfig makes the missing settings files and folders among
+// OwnerConfig, empty: bubblewrap can only keep what exists read-only, and a
+// run could make the others itself.
+func (j *Jail) makeOwnerConfig() {
+	for _, p := range j.ownerDirs {
+		if d := filepath.Dir(p); j.bound(d) && exists(d) && !exists(p) {
+			_ = os.Mkdir(p, 0o700)
+		}
+	}
+	for _, p := range j.ownerFiles {
+		body := ""
+		switch filepath.Ext(p) {
+		case ".json":
+			body = "{}\n"
+		case ".toml":
+		default:
+			continue
+		}
+		if d := filepath.Dir(p); !j.bound(d) || !exists(d) {
+			continue
+		}
+		if f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+			_, _ = f.WriteString(body)
+			f.Close()
+		}
+	}
 }
 
 // notAllowed drops the paths Allow covers.

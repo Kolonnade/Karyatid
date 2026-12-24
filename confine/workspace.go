@@ -164,6 +164,23 @@ func globRegex(glob string) string {
 	return b.String()
 }
 
+// globFolders are the folders inside home that the globs look into by name:
+// **/.git and **/.git/hooks for **/.git/hooks/**.
+func globFolders(home string, globs []string) []string {
+	var out []string
+	for _, g := range globs {
+		segs := strings.Split(strings.TrimSuffix(g, "/"), "/")
+		for i := 1; i < len(segs)-1; i++ {
+			d := strings.Join(segs[:i+1], "/")
+			if strings.Contains(segs[i], "**") || !within(d, home) || d == home || slices.Contains(out, d) {
+				continue
+			}
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // Globs matches paths in Go against the same globs the jail denies: ** is any
 // number of folders, * anything but /, ? one character. A glob also matches
 // everything under what it names, and case doesn't matter.
