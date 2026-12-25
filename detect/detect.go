@@ -63,10 +63,16 @@ type Detector struct {
 	CacheDir string
 	// Logf, when set, gets the detector's warnings.
 	Logf func(format string, args ...any)
+	// Background makes Get wait only for the first detection. Later, when
+	// the cache is older than TTL, it returns the cache at once and detects
+	// again in the background. Set it where a slow CLI must not hold up the
+	// caller, such as a service that has to report in on time.
+	Background bool
 
-	mu    sync.Mutex
-	at    time.Time
-	cache map[string]RuntimeInfo
+	mu         sync.Mutex
+	at         time.Time
+	cache      map[string]RuntimeInfo
+	refreshing bool // a background detection runs
 }
 
 // Bin returns the executable for a runtime, or "" if it is not installed.
@@ -105,7 +111,8 @@ func InstallDirs(home string) []string {
 }
 
 // Get returns the installed runtimes, detecting them again when the cache
-// is older than TTL. Treat the result as read-only: it is the cache.
+// is older than TTL (see Background). Treat the result as read-only: it is
+// the cache.
 func (d *Detector) Get(ctx context.Context) map[string]RuntimeInfo {
 	ttl := d.TTL
 	if ttl == 0 {
@@ -117,7 +124,28 @@ func (d *Detector) Get(ctx context.Context) map[string]RuntimeInfo {
 		d.mu.Unlock()
 		return c
 	}
+	if d.Background && d.cache != nil {
+		c := d.cache
+		if !d.refreshing {
+			d.refreshing = true
+			go func() {
+				// Not the caller's context: that ends with its request.
+				// Every command has a time limit of its own.
+				d.detectAll(context.WithoutCancel(ctx))
+				d.mu.Lock()
+				d.refreshing = false
+				d.mu.Unlock()
+			}()
+		}
+		d.mu.Unlock()
+		return c
+	}
 	d.mu.Unlock()
+	return d.detectAll(ctx)
+}
+
+// detectAll detects the runtimes and caches them.
+func (d *Detector) detectAll(ctx context.Context) map[string]RuntimeInfo {
 	d.mu.Lock()
 	prev := d.cache
 	d.mu.Unlock()

@@ -143,3 +143,67 @@ func TestDetectorKeepsRuntimeThatDidNotAnswer(t *testing.T) {
 		t.Errorf("logged %q", logged)
 	}
 }
+
+// With Background, Get never waits for a slow CLI once something is known,
+// and doesn't start a second detection while one runs.
+func TestDetectorBackground(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, "claude")
+	calls := filepath.Join(home, "calls")
+	write := func(body string) {
+		t.Helper()
+		// Renamed into place: a running script must not change under its shell.
+		if err := os.WriteFile(bin+".new", []byte("#!/bin/sh\necho x >> "+calls+"\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(bin+".new", bin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() int {
+		b, _ := os.ReadFile(calls)
+		return strings.Count(string(b), "x")
+	}
+	write("echo 1.0.0\n")
+	d := &Detector{Bins: map[string]string{cli.Claude: bin}, Only: []string{cli.Claude}, Home: home, TTL: time.Nanosecond, Background: true}
+	if v := d.Get(t.Context())[cli.Claude].Version; v != "1.0.0" {
+		t.Fatalf("first detection: %q", v)
+	}
+
+	release := filepath.Join(home, "release")
+	write("while [ ! -e " + release + " ]; do sleep 0.05; done\necho 2.0.0\n")
+	// The caller's context ends with its request; the detection goes on.
+	ctx, cancel := context.WithCancel(t.Context())
+	for range 20 {
+		if v := d.Get(ctx)[cli.Claude].Version; v != "1.0.0" {
+			t.Fatalf("while the CLI is slow: %q, want the cached version", v)
+		}
+	}
+	cancel()
+	deadline := time.Now().Add(15 * time.Second)
+	for count() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := count(); n != 2 {
+		t.Fatalf("the CLI was started %d times, want 2: once at first, once in the background", n)
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for d.Get(t.Context())[cli.Claude].Version != "2.0.0" {
+		if time.Now().After(deadline) {
+			t.Fatal("the background detection's result never came")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Leave no detection running when the test's folder goes.
+	for {
+		d.mu.Lock()
+		busy := d.refreshing
+		d.mu.Unlock()
+		if !busy {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
